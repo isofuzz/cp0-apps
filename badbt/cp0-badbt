@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-badbt: headless JSON CLI for the badbt app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/badbt/cp0-badbt ~/.local/bin/cp0-badbt
+exec python3 "$HOME/apps/badbt/cli.py" "$@"

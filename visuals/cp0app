@@ -1,0 +1,5 @@
+name=visuals
+label=visuals
+kind=python
+folder=hardware
+terminal=false

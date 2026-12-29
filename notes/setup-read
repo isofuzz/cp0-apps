@@ -1,0 +1,16 @@
+#!/bin/sh
+# cp0-notes-setup-read: make the device's vault read key and print its public half.
+# The vault side locks it to the read-only forced command `cardputer-read`
+# (server side: docs/notes-server.md, --read);
+# apps/notes/install.sh does that for you when VAULT and READ_CMD are set.
+# The private key never leaves ~/.ssh (0600).
+# Setting (env CP0_NAME, or NAME=value in ~/.config/cp0/settings):
+#   NOTES_READ_KEY    default ~/.ssh/cardputer-read
+set -e
+KEY=$(python3 -m cp0conf get NOTES_READ_KEY 2>/dev/null || sed -n 's/^NOTES_READ_KEY=//p' "$HOME/.config/cp0/settings" 2>/dev/null | head -n1)
+KEY=${CP0_NOTES_READ_KEY:-${KEY:-$HOME/.ssh/cardputer-read}}
+case "$KEY" in "~/"*) KEY="$HOME/${KEY#\~/}";; esac
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+[ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N "" -C cp0-vault-read -f "$KEY"
+chmod 600 "$KEY"
+cat "$KEY.pub"

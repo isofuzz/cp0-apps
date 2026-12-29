@@ -1,0 +1,5 @@
+# mitm: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.MITM_IFACE]
+about = "LAN interface to ARP-spoof on; unset auto-detects the active interface"
+example = "wlan0"

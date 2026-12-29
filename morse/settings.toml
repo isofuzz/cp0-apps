@@ -1,0 +1,5 @@
+# morse: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.MORSE_WPM]
+about = "Sending speed in words per minute (5 to 60)"
+default = "20"

@@ -1,0 +1,2 @@
+# downloaded ROMs are cached here on the device; never commit them
+data/

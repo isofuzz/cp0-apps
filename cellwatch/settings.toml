@@ -1,0 +1,31 @@
+# cellwatch: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.CELLWATCH_REGION]
+about = "Which cell bands exist where you are: us, or other for the rest of the world"
+default = "us"
+choices = ["us", "other"]
+
+[settings.CELLWATCH_BANDS]
+about = "Comma list of GSM bands to scan; unset uses the region's usual bands"
+example = "GSM850,EGSM"
+
+[settings.CELLWATCH_PLACE]
+about = "Name of the place whose baseline is used until you pick one in the app"
+default = "default"
+example = "home"
+
+[settings.CELLWATCH_GAIN]
+about = "SDR gain in dB for the scan; unset or auto lets the tuner decide"
+example = "40"
+
+[settings.CELLWATCH_STRONG_DB]
+about = "dB over a band's noise floor that counts as a strong, close cell"
+default = "20.0"
+
+[settings.CELLWATCH_STRONG_ABS_DB]
+about = "Absolute power level that counts as strong when the scan reports no noise floor"
+default = "120.0"
+
+[settings.CELLWATCH_CLOCK_KHZ]
+about = "kHz a cell's clock offset may stray from the others before it looks suspicious"
+default = "3.0"

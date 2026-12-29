@@ -1,0 +1,247 @@
+<!DOCTYPE html>
+<html>
+<head><title>Kali Field Guide (Ethical Offensive)</title></head>
+<body>
+
+<h1>Kali Field Guide (Ethical Offensive)</h1>
+
+<h2>Read this first: authorized use only</h2>
+
+<p>Everything in this guide is for networks and devices you own, or that you have
+written permission to test: your own LAN, a lab you built, or a client who gave
+you a written scope.</p>
+
+<p>Scanning, sniffing or capturing on a network that is not yours is illegal in
+most places, even if you don't break anything. The tools can't tell whose
+network they are pointed at, so that decision is yours each time. If you are not
+sure a target is yours to test, stop. The aim is to understand your own
+defences by seeing them the way an attacker would.</p>
+
+<p>Each lesson below repeats the rule where it matters most.</p>
+
+<h2>How Kali runs on this device</h2>
+
+<p>You do not run Kali by rebooting into it. It lives inside the normal Gh0st
+system as a sandboxed chroot: a separate Kali filesystem with its own tools,
+isolated from the host and without root access to it.</p>
+
+<p>Open an interactive Kali shell:</p>
+
+<pre>gh0st kali</pre>
+
+<p>Run a single command without staying inside, for quick checks and
+scripts:</p>
+
+<pre>gh0st kali -- arp-scan -l</pre>
+
+<p>The recon apps (scan, sniff, wifi scan) don't open a shell. Each runs its tool
+through a narrow capability called nettools, which grants only the network
+rights the tool needs (raw sockets, interface control) and never root. So a scan
+runs without a password, and a buggy tool can't reach the rest of the device.
+Use the terminal when you want to type the commands yourself.</p>
+
+<h2>What this hardware can and cannot do</h2>
+
+<p>Check these limits before planning around a tool.</p>
+
+<p>The built-in Wi-Fi is 2.4 GHz only and <b>cannot do monitor mode or packet
+injection.</b> It can scan and connect. Every Wi-Fi lesson below that needs
+monitor mode, such as handshake capture or deauth, needs a USB adapter whose
+chip supports it. An Atheros AR9271 or a MediaTek MT7612U are known to work.
+The onboard chip can't be made to do it.</p>
+
+<p>There is about 256 MB of usable RAM, which rules out the heavy frameworks:
+Metasploit, Burp and Ghidra are not installed. Password cracking runs on the CPU
+only and is slow. Use the device for recon and learning, and do heavier
+exploitation work from a laptop.</p>
+
+<h2>Lesson 1: know your own network</h2>
+
+<p><b>Concept.</b> First you map what is on the network: which devices are up
+and what their addresses are. This is host discovery, the quietest and most
+basic step.</p>
+
+<p>On your own LAN, list who answers:</p>
+
+<pre>gh0st kali -- arp-scan -l</pre>
+
+<p>Or ask nmap to ping-sweep the subnet (adjust to your own range):</p>
+
+<pre>gh0st kali -- nmap -sn 192.168.1.0/24</pre>
+
+<p><b>Reading it.</b> You get a list of live IP addresses, and with arp-scan a MAC
+address and a guessed vendor for each. The vendor often tells you what a device
+is, such as a printer, a phone or a router. Anything you didn't expect on your
+own network is worth a closer look.</p>
+
+<p><b>Safety.</b> Run this only on a subnet that is yours. Host discovery is
+light, but it is still traffic, and on a network you don't own it is already
+too far.</p>
+
+<h2>Lesson 2: ports and services on a host</h2>
+
+<p><b>Concept.</b> A host may run services such as a web server, SSH or a
+database, each listening on a port. A port scan shows what a device exposes, so
+you can decide which ports should be closed.</p>
+
+<p>Scan one host you own, asking nmap to name the service and version on each
+open port:</p>
+
+<pre>gh0st kali -- nmap -sV 192.168.1.10</pre>
+
+<p>For a fuller picture (service versions plus OS guess and default scripts),
+when you have time and it is your box:</p>
+
+<pre>gh0st kali -- nmap -A 192.168.1.10</pre>
+
+<p><b>Reading it.</b> Each line is a port, whether it is open, and the service and
+version nmap found. Look for old versions, then check whether they have known
+weaknesses. searchsploit, an offline copy of Exploit-DB, does that lookup: search
+by product name, read the entries, then patch or upgrade your service.</p>
+
+<pre>gh0st kali -- searchsploit vsftpd 2.3.4</pre>
+
+<p><b>Safety.</b> A full nmap scan is noisy and easy to spot in logs. Fast, wide
+or aggressive scans of machines that aren't yours get noticed and reported. Keep
+to your own hosts, or to a written scope.</p>
+
+<h2>Lesson 3: Wi-Fi recon</h2>
+
+<p><b>Concept.</b> Before any capture you survey the air: which access points are
+nearby, on which channels, and with which encryption. The built-in chip can do
+this part.</p>
+
+<p>List your wireless interfaces and see what the hardware supports:</p>
+
+<pre>gh0st kali -- iw dev
+gh0st kali -- iw list</pre>
+
+<p>Scan for nearby networks in ordinary managed mode:</p>
+
+<pre>gh0st kali -- nmcli dev wifi list</pre>
+
+<p><b>Monitor mode.</b> Every capture needs raw Wi-Fi frames, which means monitor
+mode, and the onboard chip doesn't support it. Plug in a supported USB adapter
+and switch it to monitor mode:</p>
+
+<pre>gh0st kali -- airmon-ng start wlan1</pre>
+
+<p>Then survey the air with airodump, which lists access points with their BSSID,
+channel, encryption and connected clients, plus the signal strength:</p>
+
+<pre>gh0st kali -- airodump-ng wlan1mon</pre>
+
+<p><b>Reading it.</b> The top block lists access points and the bottom lists
+clients. You can see which of your networks are on crowded channels, which still
+use weak encryption, and which devices are connected. The wifi scan app shows
+the same data as signal bars.</p>
+
+<p><b>Safety.</b> Surveying is passive, but you hear everyone in range, so note
+only your own networks. Don't deauth, flood or disconnect clients on an access
+point that isn't yours. That is an attack, and it is illegal on equipment you
+don't own.</p>
+
+<h2>Lesson 4: capturing a WPA handshake (your own AP)</h2>
+
+<p><b>Concept.</b> When a device joins a WPA/WPA2 network it performs a four-way
+handshake with the access point. With a captured handshake you can test offline
+whether the network's passphrase can be guessed. The only legitimate use is
+checking that your own Wi-Fi password is strong enough.</p>
+
+<p>Point airodump at your own access point's channel and BSSID and write the
+capture to a file:</p>
+
+<pre>gh0st kali -- airodump-ng -c 6 --bssid AA:BB:CC:DD:EE:FF -w mycap wlan1mon</pre>
+
+<p>A client has to join while you are listening. On your own network, reconnect
+one of your devices. On networks that support it, a PMKID capture works without
+a client:</p>
+
+<pre>gh0st kali -- hcxdumptool -i wlan1mon -w mycap.pcapng</pre>
+
+<p><b>Using the capture.</b> Run a wordlist test against the capture from
+<b>your own</b> network. If a common-password list finds the passphrase, it is
+too weak and you should change it. Cracking runs on the CPU here and is slow, so
+do long runs on a laptop. The wordlists are in the usual place:</p>
+
+<pre>ls /usr/share/wordlists</pre>
+
+<p><b>Safety.</b> This is the most important rule in the guide. Capturing a
+handshake on a network you don't own is illegal, even though you are only
+listening. Deauthenticating someone to force a handshake is a second offence.
+Do this only against your own access point, with your own devices, to test your
+own password.</p>
+
+<h2>Lesson 5: watching traffic</h2>
+
+<p><b>Concept.</b> Packets show who talks to whom and over which protocol. That is
+how you find out what a device is doing on your network, and how you spot
+something that shouldn't be there. Packet capture works here without root,
+through the capability set up at install.</p>
+
+<p>Watch traffic on an interface, lightly filtered so it is readable:</p>
+
+<pre>gh0st kali -- tcpdump -i eth0 -n</pre>
+
+<p>Or use tshark, which decodes protocols and filters precisely. This shows only
+web traffic:</p>
+
+<pre>gh0st kali -- tshark -i eth0 -Y http</pre>
+
+<p>termshark gives you a scrollable terminal UI for a saved capture or a live
+interface. The sniff app shows the top talkers and protocols as a plain list.</p>
+
+<p><b>Reading it.</b> Each line is a packet: source, destination, protocol and a
+summary. Look for patterns, such as a device talking to an address you don't
+recognise, cleartext where you expected encryption, or a service you forgot was
+running.</p>
+
+<p><b>Safety.</b> A capture can contain private data: credentials, messages,
+anything unencrypted. Even on your own network, capturing the traffic of other
+people in your household without telling them breaks their trust and can be
+illegal. Delete captures you don't need.</p>
+
+<h2>Lesson 6: the heavier, terminal-first tools</h2>
+
+<p><b>Concept.</b> Some tools have no app and are only in the Kali terminal,
+because they can do enough damage that you should run them on purpose. Try them
+in your own lab.</p>
+
+<p>bettercap is a framework for man-in-the-middle work over Wi-Fi, Bluetooth and
+Ethernet, and ettercap is an older text-mode tool for the same job. Both watch
+and change traffic on a network you control, so you can see how an attacker in
+the middle would behave and how your defences respond:</p>
+
+<pre>gh0st kali -- bettercap</pre>
+
+<p>On the Bluetooth side, bluetoothctl and btscanner discover nearby devices;
+raw BLE sniffing needs an Ubertooth adapter over USB. Password and hash tools
+(john, hashcat, hydra) run on the CPU and are slow, for testing your own
+credentials against a wordlist.</p>
+
+<p><b>Limits.</b> This board has little RAM, so Metasploit, Burp and Ghidra are
+not installed. Use searchsploit for offline exploit lookups, and run real
+exploitation from a laptop against a target that is yours or in scope.</p>
+
+<p><b>Safety.</b> A man-in-the-middle sits between other devices and reads or
+alters their traffic. On a network that is not yours that is interception, which
+is a serious crime in most places. Keep bettercap and ettercap to a lab you built
+or your own LAN with everyone's knowledge.</p>
+
+<h2>Staying legal and safe</h2>
+
+<ul>
+<li><b>Scope.</b> Only touch what you own or have written permission to test.
+"Written" means an email or a document that names the targets and the dates.
+A spoken "sure, go ahead" is not enough.</li>
+<li><b>Log your work.</b> Note what you ran, when, and against what. It shows you
+stayed in scope and helps you learn from the session.</li>
+<li><b>Leave other networks alone.</b> Being able to hear a network does not give
+you permission to scan or capture it.</li>
+<li><b>Disclose responsibly.</b> If you find a real hole while testing someone
+else's system in scope, report it privately to the owner, give them time to fix
+it, and don't publish or exploit it.</li>
+</ul>
+
+</body>
+</html>

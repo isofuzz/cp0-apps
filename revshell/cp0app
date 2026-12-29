@@ -1,0 +1,5 @@
+name=revshell
+label=revshell
+kind=python
+folder=net
+terminal=false

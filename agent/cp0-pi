@@ -1,0 +1,240 @@
+#!/usr/bin/env python3
+"""Minimal pi chat for the CardputerZero's 45x10 launcher terminal.
+
+Drives pi-rust (the Rust port of pi) in print mode. Plain wrapped text, no TUI
+chrome. Each turn runs `pi-rust -p` against one session file, so context carries
+across turns and pi's tools and skills still work.
+  Esc    quit (while pi is thinking: cancel that answer)
+  /new   start a fresh conversation
+  /model pick the LLM (lists pi's models; the choice sticks)
+  /tui   open the full pi-rust TUI
+  /secret NAME   store a token for apps (hidden; never sent to pi)
+  /q     quit
+pi gets its context from ~/.pi/agent/APPEND_SYSTEM.md (appended as the system
+prompt), ~/AGENTS.md, ~/.pi/agent/AGENTS.md and the skills in
+~/.pi/agent/skills. The model/provider come from ~/.pi/agent/settings.json
+(defaultProvider/defaultModel) and the providers in ~/.pi/agent/models.json.
+"""
+import json
+import os
+import select
+import shutil
+import subprocess
+import sys
+import termios
+import textwrap
+import tty
+import uuid
+
+HOME = os.path.expanduser("~")
+BIN = "pi-rust"
+AGENT = os.path.join(HOME, ".pi/agent")
+SETTINGS = os.path.join(AGENT, "settings.json")
+APPEND = os.path.join(AGENT, "APPEND_SYSTEM.md")
+SESS_DIR = os.path.join(AGENT, "sessions")
+ENV = dict(os.environ,
+           PATH=f"{HOME}/.local/bin:{os.environ.get('PATH', '')}",
+           NODE_USE_SYSTEM_CA="1",          # harmless; kept for any node tools
+           # Generous request timeout so a cold local model (a local GPU box
+           # loading into VRAM) isn't cut off; cloud stalls are still cancellable with Esc.
+           PI_HTTP_REQUEST_TIMEOUT_SECS="300")
+ESC = "\x1b"
+
+
+class Quit(Exception):
+    pass
+
+
+def width():
+    return max(20, shutil.get_terminal_size((45, 10)).columns - 1)
+
+
+def say(text):
+    for para in text.strip().splitlines() or [""]:
+        print(textwrap.fill(para, width()) if para.strip() else "")
+
+
+def key_waiting(timeout):
+    return bool(select.select([sys.stdin], [], [], timeout)[0])
+
+
+def read_key():
+    """One keypress. A lone Esc returns ESC; arrow/escape sequences are swallowed."""
+    b = os.read(0, 1)
+    if not b:
+        raise Quit
+    if b == b"\x1b":
+        if not key_waiting(0.04):
+            return ESC
+        while key_waiting(0.01):               # rest of an escape sequence
+            os.read(0, 1)
+        return ""
+    n = 1 if b[0] < 0x80 else 2 if b[0] < 0xE0 else 3 if b[0] < 0xF0 else 4
+    while len(b) < n:
+        b += os.read(0, 1)
+    return b.decode("utf-8", "replace")
+
+
+def read_line(prompt="> "):
+    buf = []
+    sys.stdout.write(prompt)
+    sys.stdout.flush()
+    while True:
+        k = read_key()
+        if k == ESC or k in ("\x03", "\x04"):  # Esc, Ctrl-C, Ctrl-D
+            raise Quit
+        if k in ("\r", "\n"):
+            sys.stdout.write("\r\n")
+            return "".join(buf)
+        if k in ("\x7f", "\x08"):
+            if buf:
+                buf.pop()
+                sys.stdout.write("\b \b")
+        elif k and k.isprintable():
+            buf.append(k)
+            sys.stdout.write(k)
+        sys.stdout.flush()
+
+
+def current_model():
+    """The default model as 'provider/model', from settings.json, or None."""
+    try:
+        s = json.load(open(SETTINGS))
+        prov, mdl = s.get("defaultProvider"), s.get("defaultModel")
+        return f"{prov}/{mdl}" if prov and mdl else mdl
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def list_models():
+    """[(provider, model)] from `pi-rust --list-models` (header row skipped)."""
+    out = []
+    try:
+        r = subprocess.run([BIN, "--list-models"], capture_output=True,
+                           text=True, env=ENV, timeout=30)
+        for ln in r.stdout.splitlines():
+            parts = ln.split()
+            if len(parts) < 2 or parts[0] == "provider":
+                continue
+            out.append((parts[0], parts[1]))
+    except Exception:  # noqa: BLE001
+        pass
+    return out
+
+
+def set_model(provider, model):
+    """Persist the choice as pi's default so it sticks across restarts."""
+    try:
+        s = json.load(open(SETTINGS))
+    except Exception:  # noqa: BLE001
+        s = {}
+    s["defaultProvider"], s["defaultModel"] = provider, model
+    tmp = SETTINGS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(s, f, indent=2)
+        f.write("\n")
+    os.replace(tmp, SETTINGS)
+
+
+def pick_model():
+    """Interactive model picker (canonical-mode input). Persists the choice.
+    Caller restores termios first."""
+    models = list_models()
+    if not models:
+        print("(no models listed; is pi set up?)\n")
+        return
+    cur = current_model()
+    print("models:")
+    for i, (prov, mdl) in enumerate(models, 1):
+        tag = "  <- now" if f"{prov}/{mdl}" == cur or mdl == cur else ""
+        print("  %2d  %s/%s%s" % (i, prov, mdl, tag))
+    try:
+        sel = input("pick number (enter cancels): ").strip()
+    except (EOFError, KeyboardInterrupt):
+        print()
+        return
+    if not sel.isdigit() or not (1 <= int(sel) <= len(models)):
+        print("(kept %s)\n" % (cur or "default"))
+        return
+    prov, mdl = models[int(sel) - 1]
+    set_model(prov, mdl)
+    print("model -> %s/%s\n" % (prov, mdl))
+
+
+def ask(session_path, prompt):
+    sys.stdout.write("...  (esc cancels)")
+    sys.stdout.flush()
+    cmd = [BIN, "-p", "--mode", "text", "--no-mcp", "--yolo",
+           "--session", session_path]
+    if os.path.exists(APPEND):
+        cmd[1:1] = ["--append-system-prompt", APPEND]   # before -p
+    cmd.append(prompt)
+    p = subprocess.Popen(
+        cmd, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, cwd=HOME, env=ENV)
+    cancelled = False
+    while p.poll() is None:
+        if key_waiting(0.1) and read_key() == ESC:
+            p.terminate()
+            cancelled = True
+            break
+    out, err = p.communicate()
+    sys.stdout.write("\r" + " " * 20 + "\r")
+    return "(cancelled)" if cancelled else (out.strip() or err.strip() or "(no reply)")
+
+
+def new_session():
+    os.makedirs(SESS_DIR, exist_ok=True)
+    return os.path.join(SESS_DIR, "cp0-%s.jsonl" % uuid.uuid4().hex)
+
+
+def main():
+    session = new_session()
+    fd = sys.stdin.fileno()
+    saved = termios.tcgetattr(fd)
+    cur = current_model()
+    print("pi  ·  %s" % (cur or "default model"))
+    print("esc quits · Fn+L/M scroll · /new /model /tui /secret\n")
+    try:
+        while True:
+            tty.setcbreak(fd)
+            try:
+                line = read_line().strip()
+            except Quit:
+                return
+            if not line:
+                continue
+            if line in ("/q", "/quit", "/exit"):
+                return
+            if line == "/new":
+                session = new_session()
+                print("(new conversation)\n")
+                continue
+            if line == "/model":
+                termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+                pick_model()
+                continue
+            if line.startswith("/secret"):
+                parts = line.split()
+                termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+                if len(parts) != 2:
+                    print("usage: /secret NAME\n")
+                else:
+                    subprocess.run([os.path.join(HOME, ".local/bin/cp0-secret"), "set", parts[1]], env=ENV)
+                    print()
+                continue
+            if line == "/tui":
+                termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+                subprocess.run([BIN], env=ENV, cwd=HOME)
+                continue
+            reply = ask(session, line)
+            termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+            say(reply)
+            print()
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, saved)
+        print()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

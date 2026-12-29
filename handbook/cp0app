@@ -1,0 +1,5 @@
+name=handbook
+label=handbook
+kind=python
+folder=learn
+terminal=false

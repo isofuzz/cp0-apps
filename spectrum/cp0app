@@ -1,0 +1,5 @@
+name=spectrum
+label=spectrum
+kind=python
+folder=radio/sdr
+terminal=false

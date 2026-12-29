@@ -1,0 +1,5 @@
+name=eviltwin
+label=eviltwin
+kind=python
+folder=radio/wifi
+terminal=false

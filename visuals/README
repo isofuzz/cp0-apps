@@ -1,0 +1,39 @@
+# screen
+
+Drive the Cardputer's HDMI output as a creative-coding / VJ canvas.
+
+Plug a monitor or TV into HDMI. The Cardputer's own screen stays the controller
+(and shows a live thumbnail of what the big screen paints); the HDMI panel is the
+full-size canvas. The two are independent displays -- HDMI is the vc4 GPU
+(/dev/dri/card0), the LCD is a separate SPI panel Gh0st owns -- so this never
+disturbs the shell.
+
+With no monitor plugged it still runs; you just watch the thumbnail on the LCD.
+
+## Controls
+    < >      previous / next pattern        (z / c)
+    ^ v      previous / next palette         (f / x)
+    m        source: beat / mic / tilt
+    s        speed: 0.5x / 1.0x / 2.0x
+    space    pause
+    esc      stop
+
+## Sources (what drives the motion)
+    beat   a built-in pulse (needs no hardware)
+    mic    microphone loudness -- reacts to sound/music
+    tilt   how far you tip the device (IMU)
+
+## Patterns and palettes
+Defined in `patterns.py` -- add your own `draw(surface, ctx)` and list it in
+`PATTERNS`. Palettes are `(r,g,b)` lists in `PALETTES`. Knobs (render size, FPS,
+speed steps) are at the top of `main.py`.
+
+## CLI (headless)
+    cp0-visuals state              HDMI connected? + modes, patterns, palettes
+    cp0-visuals shot [pat] [pal]   render one frame to a PNG (preview without a monitor)
+    cp0-visuals sheet              a contact sheet of every pattern
+    cp0-visuals selftest           render all patterns, verify they draw
+
+## Reuse
+`cp0hdmi.py` (SDK) is the shared HDMI layer: Canvas + present() + save(). Any app
+can push visuals to the TV (slideshow, clock, dashboard, camera-to-TV).

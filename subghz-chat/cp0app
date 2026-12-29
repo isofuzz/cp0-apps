@@ -1,0 +1,5 @@
+name=subghz-chat
+label=subghz chat
+kind=python
+folder=radio/sub-ghz
+terminal=false

@@ -1,0 +1,9 @@
+[Unit]
+Description=gear: set the Grove rest state a little after login (not at early boot)
+
+[Timer]
+OnStartupSec=90
+AccuracySec=10
+
+[Install]
+WantedBy=timers.target

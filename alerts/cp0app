@@ -1,0 +1,5 @@
+name=alerts
+label=alerts
+kind=python
+folder=homelab
+terminal=false

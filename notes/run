@@ -1,0 +1,3 @@
+#!/bin/sh
+# Launcher entry point: the notes screen app (cp0-notes with no arguments runs ui.py).
+exec python3 "$(dirname "$0")/cp0-notes" "$@"

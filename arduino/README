@@ -1,0 +1,77 @@
+flasher: a mini Arduino IDE where the agent does the coding
+===========================================================
+
+You say what the board should do ("+ new idea", typed or dictated with space);
+a pi-rust agent looks up what it needs (the board's pins, the parts'
+datasheets), writes the sketch, compiles it on a build server, fixes what the
+compiler reports, flashes the plugged-in board, reads serial, and replies in 3
+lines (Done / Saw / Next, or Stuck / Tried / Next). You steer in plain words.
+Each request is snapshotted first, so Tab > undo last change rolls it back.
+Tab also has the manual tools: run again, watch serial, show code, build log
+(every try of the last request), board, libraries, rename, delete. Home lists
+projects with a one-line "about" the agent keeps current.
+
+Folder: hardware. Boards: ESP32 family (esptool), RP2040 / nRF52 / SAMD (UF2
+copy, auto-reboot into the bootloader), Arduino AVR (avrdude). That covers the
+XIAOs (C3/C6/S3/C5, RP2040, nRF52840, SAMD21), Picos, Arduinos, ESP dev boards,
+the M5Stack Cardputer (ADV).
+
+Projects: ~/firmware/<name>/ = <name>.ino (+ .h/.cpp) + project.json
+{fqbn, libraries, baud, builder}. Build sends the sources to a build host (the
+homelab arduino-build service: gpu-box first, a backup build host
+as backup; FLASHER_BUILDERS overrides) and gets back a ready artifact: merged
+.bin @0x0 / .uf2 / .hex. The Cardputer never compiles.
+
+The agent (agent.py): one pi turn per message through sdk/python/cp0agent.py,
+the same runner as the agents app (JSON stream, its own memory-capped systemd
+scope, cloud turns in a namespace that hides personal files, a stalled cloud
+model retried once). Models: alt cycles FLASHER_MODELS, else AGENT_MODELS
+(Qwen on gpu-box, GLM in the cloud); gpu-box off -> the cloud one answers and
+says so; gpu-box busy -> alt hands the waiting request over. Its prompt
+(agent_prompt.md) is focused: the loop and the tools, no skill or AGENTS.md
+discovery, so a small local model follows it. Session: <project>/.agent/.
+
+The loop is enforced by the tools, not only the prompt (buildloop.py):
+  - cp0-fw build prints compiler errors a small model can fix from:
+    file:line:col, the message, the lines around it, a hint; de-duplicated,
+    first 4 in full; linker symbols demangled; a missing header mapped to the
+    library that has it (table, else looked up on the Arduino library index);
+    failed library installs called out.
+  - 5 failed builds per request (CP0_FW_MAX_TRIES); the same errors twice =
+    "change approach"; a 6th build is refused with "reply Stuck". A build host
+    that's down isn't counted.
+  - the app shows it: title "build 2/5 · 3 errors", tool lines dim, folded
+    under the answer when the turn ends; if the model ends without a reply
+    the answer is made from the loop state.
+  - cp0-fw pins: the board's pin numbers read from its core on the build host
+    (a probe sketch whose compile errors print them, ~1-2 s, cached).
+  - cp0-fw datasheet PART --find W...: cp0-tool pdf (agents app) finds and reads it.
+  - cp0-fw lib WORDS: exact Arduino library names.
+
+Files
+  main.py        UI only (home, workbench chat, serial monitor, manual tools)
+  agent.py       the firmware agent per project (cp0agent.Turn, prompt, tool lines)
+  buildloop.py   compiler output -> structured errors; the try budget
+  boardinfo.py   pins probe, datasheet + library lookups
+  boards.py      USB detection (VID/PID table -> family, port, UF2 drive)
+  methods.py     flash: esptool / UF2 via mtools (+1200-baud touch, picotool) / avrdude
+  flasher.py     esptool helpers (chip info, write, erase, verify)
+  builder.py     build-host client (GET /health /boards, POST /build)
+  projects.py    ~/firmware projects, build records, artifacts
+  serialmon.py   serial monitor that follows the board across reboots
+  cli.py         cp0-fw / cp0-arduino CLI (the agent's tool)
+
+Settings (~/.config/cp0/settings): FLASHER_BUILDERS, FLASHER_BUILD_TOKEN (cp0
+secret name, if the host wants one), FLASHER_MODELS, CP0_FLASH_BAUD (esptool, 460800).
+Device: the app must be unsandboxed (user-flasher in /etc/gh0st/unsandboxed,
+like the agent): a cloud model's turn needs sudo for the privacy namespace.
+Device provisioning: cardputer repo system/peripherals/flasher/.
+Deploy: git pull in ~/apps (cp0agent.py is imported from ~/apps/sdk/python
+if the SDK copy in site-packages is missing).
+
+Test:  cp0-fw selftest   ·   cp0-app test arduino wait:1 enter wait:1 enter wait:2 esc esc esc
+Timings (2026-12-23, no board): compile 1.5-8 s on gpu-box; blink with 3 errors
+fixed by Qwen in 3 builds, 85 s; BMI270 chip id with a datasheet lookup, Qwen
+79 s, GLM 25 s.
+Unverified on real hardware: every flash method, the 1200-baud touch per board,
+UF2 drive detection/mtools write, VID/PIDs marked in boards.py.

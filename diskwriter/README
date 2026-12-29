@@ -1,0 +1,79 @@
+imager — write a whole OS (or a rescue tool) to a USB drive
+===========================================================
+
+A pocket Raspberry-Pi-Imager. Pick an image, pick the plugged-in USB drive, and
+it streams the download straight onto the drive — nothing is stored on the
+Zero's little SD card. Every image is fetched live from the project's own
+source, so versions are never pinned or stale. It can also erase a drive.
+
+Writing (and erasing) ERASES the target, so you confirm the exact device first.
+The Zero's own boot card is never listed and never written — the guard is a
+single gate in cp0disk (`is_safe_target`): only removable / USB block devices,
+and never the disk(s) backing / or /boot.
+
+Sources (all resolved live, nothing hardcoded)
+----------------------------------------------
+- Raspberry Pi & ARM — the exact catalog the official Raspberry Pi Imager uses
+  (downloads.raspberrypi.org/os_list_imagingutility_v4.json): Raspberry Pi OS,
+  Ubuntu LTS, DietPi, LibreELEC, RetroPie, Kali, Home Assistant OS and more.
+  Searchable. These boot on a Pi / ARM board.
+- CachyOS (PC) — the newest ISO off the CachyOS mirror's index. x86-64 PC.
+- Rescue & tools (PC) — FOSS utility images, from their latest GitHub release:
+    * Rescuezilla — back up & clone drives (Clonezilla with a GUI).
+    * ShredOS — securely wipe a computer's disks (nwipe / DBAN successor).
+  The sha256 comes straight from the GitHub asset digest.
+- Custom URL — paste any .img / .iso / .xz / .gz / .bz2 / .zst URL.
+
+Check a drive's health (read-only)
+----------------------------------
+"check a drive" reads SMART health off any plugged-in drive (safe on all of
+them, including the boot card — reading SMART changes nothing). It reports a
+plain verdict — healthy / warning / failing / unknown — plus model, capacity,
+temperature, power-on hours, and the reasons (reallocated / pending /
+uncorrectable sectors, SSD write-life used, NVMe critical warnings...). USB
+flash sticks usually report no SMART ("unknown"); for those:
+  * read speed test — non-destructive (hdparm).
+  * capacity / fake-flash test — f3probe. DESTRUCTIVE (erases), so it goes
+    through the same safe-target gate; catches sticks that lie about their size.
+
+Erase a drive (on the Zero, no boot needed)
+-------------------------------------------
+"erase a drive" wipes a plugged-in USB drive directly:
+  * quick — discard (TRIM) + zero the first/last 32 MB + wipefs. Fast; the drive
+    reads blank (partition table and filesystem signatures gone).
+  * full — zero the whole drive. Slow but thorough.
+To securely multi-pass a *computer's* internal disk, flash ShredOS and boot it.
+
+Adding an image (data-driven)
+-----------------------------
+- A FOSS tool on GitHub releases: add one line to `TOOLS` in catalog.py
+  (repo + an asset-name regex; the checksum is the asset's sha256 digest).
+- A distro on a browseable mirror: the CachyOS resolver is the template.
+- Anything else: just use Custom URL.
+
+Files
+-----
+- catalog.py   live sources + resolvers (rpi / cachyos / github tools / custom)
+- cp0disk.py   (in sdk/python) streamed writer + wiper + the safety gate
+- imagectl.py  root engine (via sudo): write / wipe, emits JSON progress lines
+- main.py      the GUI
+- cli.py       cp0-diskwriter — the same thing headless, for the agent
+- install.sh   deps (python3-zstandard for .zst)
+
+CLI (the agent uses this too)
+-----------------------------
+  cp0-diskwriter sources
+  cp0-diskwriter browse rpi ubuntu
+  cp0-diskwriter search dietpi
+  cp0-diskwriter targets
+  cp0-diskwriter resolve rpi:ubuntu-desktop
+  cp0-diskwriter drives                            # every drive, boot flagged
+  cp0-diskwriter health [/dev/sda]                 # SMART; no arg = verdict per drive
+  cp0-diskwriter readtest /dev/sda                 # read speed (non-destructive)
+  cp0-diskwriter captest /dev/sda --yes            # fake-flash test (ERASES)
+  cp0-diskwriter write <id|url> /dev/sda --yes     # ERASES /dev/sda
+  cp0-diskwriter wipe /dev/sda --mode quick --yes  # ERASES /dev/sda
+Without --yes, write/wipe/captest are dry runs (resolve + safety check only).
+
+A real write/erase needs a plugged-in USB drive and is destructive; the boot
+card (/dev/mmcblk0) can never be a target.

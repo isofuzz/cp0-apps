@@ -1,0 +1,5 @@
+name=remote
+label=remote
+kind=python
+folder=radio/ir
+terminal=false

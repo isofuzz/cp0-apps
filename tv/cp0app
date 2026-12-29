@@ -1,0 +1,5 @@
+name=tv
+label=tv
+kind=python
+folder=homelab
+terminal=false

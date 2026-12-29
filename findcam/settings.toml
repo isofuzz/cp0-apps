@@ -1,0 +1,31 @@
+# findcam: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+# Each FINDCAM_ name also works under its older SPYCAM_ name.
+
+[settings.FINDCAM_COUNTRY]
+about = "Two-letter country code whose OpenStreetMap camera list is downloaded"
+default = "US"
+example = "DE"
+
+[settings.FINDCAM_UNITS]
+about = "Distance units on screen"
+default = "imperial"
+choices = ["metric", "imperial"]
+
+[settings.FINDCAM_OVERPASS]
+about = "Overpass API server for camera map data; unset tries the public servers"
+example = "https://overpass.example.com/api/interpreter"
+
+[settings.FINDCAM_IFACE]
+about = "Wi-Fi interface for scans, or auto for the built-in radio"
+default = "auto"
+example = "wlan0"
+
+[settings.FINDCAM_BLE]
+about = "0 turns off the Bluetooth part of the scan"
+default = "1"
+choices = ["0", "1"]
+
+[settings.FINDCAM_GPS]
+about = "Where the position comes from; off stops findcam from using GPS"
+default = "auto"
+choices = ["auto", "gpsd", "serial", "off"]

@@ -1,0 +1,12 @@
+[Unit]
+Description=gear: notice when USB gear is plugged in (udev events, no polling)
+
+[Service]
+ExecStart=%h/apps/gear/systemd/cp0-gear-notify
+Restart=on-failure
+RestartSec=30
+Nice=10
+MemoryMax=48M
+
+[Install]
+WantedBy=default.target

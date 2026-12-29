@@ -1,0 +1,5 @@
+name=opsec
+label=opsec
+kind=python
+folder=system
+terminal=false

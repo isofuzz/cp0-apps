@@ -1,0 +1,5 @@
+name=spend
+label=spend
+kind=python
+folder=homelab
+terminal=false

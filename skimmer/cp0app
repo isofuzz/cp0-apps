@@ -1,0 +1,5 @@
+name=skimmer
+label=skimmer
+kind=python
+folder=radio/bluetooth
+terminal=false

@@ -1,0 +1,4 @@
+# read / saved cards (.json) are cached in data/ on the device; never commit them
+data/*.json
+# everything else in data/ (.txt key dictionaries + reference tables) is a
+# shipped asset and stays tracked.

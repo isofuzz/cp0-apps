@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# JSON CLI for the tv app. Install: ln -sf ~/apps/tv/cp0-tv ~/.local/bin/cp0-tv
+exec python3 "$HOME/apps/tv/cli.py" "$@"

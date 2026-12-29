@@ -1,0 +1,5 @@
+name=lanscan
+label=lanscan
+kind=python
+folder=net
+terminal=false

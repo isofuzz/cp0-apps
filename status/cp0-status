@@ -1,0 +1,3 @@
+#!/bin/sh
+# cp0-status: JSON CLI for the status app. Symlink it into ~/.local/bin.
+exec python3 "$(dirname "$(readlink -f "$0")")/cli.py" "$@"

@@ -1,0 +1,10 @@
+# revshell: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.SHELL_LHOST]
+about = "Address the target connects back to in generated payloads; unset uses this device's LAN IP"
+example = "10.0.0.5"
+
+[settings.SHELL_LPORT]
+about = "Port the listener binds and payloads call back to"
+default = "4444"
+example = "9001"

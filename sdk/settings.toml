@@ -1,0 +1,175 @@
+# sdk: settings the shared SDK (cp0.py, gps.py, mt7612u.py, rtlsdr.py, voiceapi.py, cp0providers.py, ...) and
+# cp0-app read, plus keys shared by several apps. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`),
+# never in this file.
+
+# ---------------------------------------------------------------- shared by apps
+
+[settings.LOCATION]
+about = "Where you are when there is no GPS fix, as lat,lon or lat,lon,alt_m; used by weather, sdr, agents and others"
+example = "51.5074,-0.1278"
+
+[settings.UNITS]
+about = "Measurement system for apps that show distances and speeds"
+example = "imperial"
+choices = ["metric", "imperial"]
+
+[settings.COUNTRY]
+about = "Two-letter country code, for region-specific data such as camera lists"
+example = "US"
+
+# ---------------------------------------------------------------- cp0-app
+
+[settings.APPS_NEW_ROOT]
+about = "Folder where `cp0-app new` creates apps; set it when your own apps live in a separate repo"
+default = "~/apps"
+example = "~/site/apps"
+
+[settings.APPS_EXTRA]
+about = "More app folders, colon-separated, searched after ~/apps (for example your private apps)"
+example = "~/site/apps"
+
+[settings.APPS_GIT_SAVE]
+about = "1 makes `cp0-app install` commit the app's folder and push it; turn on when ~/apps is a clone of your own fork"
+default = "0"
+choices = ["0", "1"]
+
+# ---------------------------------------------------------------- on-device agent backends
+
+[settings.AGENT_PROVIDERS]
+about = "Path of the agent backends file (models, voice, build hosts)"
+default = "~/.config/cp0/agent-providers.toml"
+example = "~/.config/cp0/agent-providers.toml"
+
+[settings.AGENT_MODELS]
+about = "Comma list of provider/model names that alt cycles through, first is the default; overrides the providers file"
+example = "local/qwen3,cloud/glm-4.6"
+
+[settings.AGENT_TOOLS]
+about = "Comma list of tools the agent may call; all for every tool, none for a model without tool calling"
+default = "read,bash,edit,write,grep,find,ls,jobs,current_time"
+example = "read,grep,find,ls"
+
+[settings.AGENT_THINKING]
+about = "Reasoning effort passed to the model when the providers file doesn't set one for it"
+default = "low"
+example = "medium"
+
+[settings.AGENT_CLOUD_HIDE]
+about = "Comma list of extra paths that agent turns on a cloud model can't read"
+example = "~/private,~/notes-outbox"
+
+# ---------------------------------------------------------------- voice (used when the providers file has no [voice] table)
+
+[settings.VOICE_URL]
+about = "Address of a voice front server that does both speech to text and text to speech"
+example = "https://voice.example.com"
+
+[settings.VOICE_TOKEN_FILE]
+about = "File holding the voice front's access token"
+default = "~/.config/voice/token"
+example = "~/.config/voice/token"
+
+[settings.AGENT_STT_URL]
+about = "OpenAI-style speech to text endpoint; a comma list is tried in order"
+example = "http://192.168.1.20:8000/v1/audio/transcriptions"
+
+[settings.AGENT_STT_MODEL]
+about = "Speech to text model name sent with each request; a comma list matches AGENT_STT_URL in order"
+example = "whisper-1"
+
+[settings.AGENT_STT_PROMPT]
+about = "Words that help speech to text spell names and jargon you say often"
+example = "Cardputer, Tailscale, Wi-Fi, Bluetooth"
+
+[settings.AGENT_TTS_URL]
+about = "OpenAI-style text to speech endpoint"
+example = "http://192.168.1.20:8000/v1/audio/speech"
+
+[settings.AGENT_TTS_MODEL]
+about = "Text to speech model name"
+example = "tts-1"
+
+[settings.AGENT_TTS_VOICE]
+about = "Text to speech voice name"
+example = "alloy"
+
+[settings.VOICE_HOST]
+about = "Which [voice] host from the providers file speaks and listens until you pick another"
+example = "gpu-box"
+
+[settings.VOICE_WAKE]
+about = "no means never wake a sleeping speech host; whatever is already up answers"
+default = "yes"
+choices = ["yes", "no"]
+
+[settings.VOICE_PUSH]
+about = "no means a voice job result nobody picks up is never pushed to your phone"
+default = "yes"
+choices = ["yes", "no"]
+
+[settings.VOICE_AUDIO]
+about = "Audio format asked from the voice server, opus or wav16; unset uses opus when libopusfile is installed"
+example = "wav16"
+
+# ---------------------------------------------------------------- build host
+
+[settings.build_native_url]
+about = "Build service that compiles native (Rust, C++) programs for the code app; also read from env CP0_BUILD_NATIVE_URL"
+example = "http://192.168.1.20:8096"
+
+# ---------------------------------------------------------------- hardware
+
+[settings.GPS_PORT]
+about = "Serial port of a GPS receiver, when auto-detection picks the wrong one"
+example = "/dev/ttyUSB0"
+
+[settings.GPS_BAUD]
+about = "Baud rate of that GPS receiver; unset tries the common rates"
+example = "9600"
+
+[settings.WIFI_ADAPTER]
+about = "USB Wi-Fi interface for monitor-mode apps, or auto to pick the best adapter plugged in"
+default = "auto"
+example = "wlan1"
+
+[settings.RTLSDR_HF]
+about = "Force how an RTL-SDR dongle tunes HF (below 24 MHz); off disables HF, unset uses what the dongle supports"
+example = "direct"
+choices = ["native", "direct", "direct2", "off"]
+
+[settings.MESHTASTIC_PORT]
+about = "Where the Meshtastic radio is: a serial port, tcp, host:port, or auto"
+default = "auto"
+example = "/dev/ttyACM0"
+
+[settings.MESHCORE_PORT]
+about = "Where the MeshCore radio is: a serial port, tcp, host:port, or auto"
+default = "auto"
+example = "/dev/ttyACM0"
+
+[settings.BT_ADAPTER]
+about = "BlueZ adapter path for Bluetooth scans when you have more than one (environment only, CP0_BT_ADAPTER)"
+default = "/org/bluez/hci0"
+example = "/org/bluez/hci1"
+
+[settings.DECLINATION]
+about = "Magnetic declination in degrees east, for true-north headings (environment only, CP0_DECLINATION)"
+default = "0.0"
+example = "-12.5"
+
+[settings.HDMI_CARD]
+about = "DRM card index of the HDMI output, if apps that draw on HDMI pick the wrong screen (environment only, CP0_HDMI_CARD)"
+example = "1"
+
+[settings.TLS_CA_FILE]
+about = "One more CA bundle (PEM path) to trust for HTTPS, for a private CA you don't want system-wide; a CA installed in the system store is already trusted"
+example = "~/.config/cp0/homelab-ca.pem"
+
+[settings.TLS_INSECURE_HOSTS]
+about = "Comma list of hosts whose HTTPS certificate is NOT checked (a host covers its subdomains, .lan covers every *.lan). Only for self-signed boxes on a network you trust"
+example = "printer.lan,.home.arpa"
+
+[settings.CLOUD_FALLBACK]
+about = "When the local model is off, code and arduino hand the turn to a cloud model you configured. 0 = never leave the local model"
+default = "1"
+choices = ["0", "1"]

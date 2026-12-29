@@ -1,0 +1,5 @@
+# ir: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.IR_MQTT_CONFIG]
+about = "JSON file with your MQTT broker (host, port, username, password, discovery_prefix), so IR buttons show up in Home Assistant"
+example = "~/.config/cp0/ir-mqtt.json"

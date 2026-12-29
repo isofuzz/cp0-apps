@@ -1,0 +1,5 @@
+name=wardrive
+label=wardrive
+kind=python
+folder=radio/wifi
+terminal=false

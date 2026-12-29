@@ -1,0 +1,16 @@
+# trackers: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.TRACKERS_NEED_MOVE]
+about = "0 judges a tracker on time alone, without checking that you moved"
+default = "1"
+choices = ["0", "1"]
+
+[settings.TRACKERS_IFACE]
+about = "Wi-Fi interface for the place scans that tell whether you moved, or auto"
+default = "auto"
+example = "wlan0"
+
+[settings.TRACKERS_GPS]
+about = "0 stops the movement check from using a GPS fix"
+default = "1"
+choices = ["0", "1"]

@@ -1,0 +1,20 @@
+__pycache__/
+*.pyc
+*.o
+app
+
+# Runtime output (loot, captures, scans) never goes in git: keep it on the device or
+# sync it to your own storage. Shipped assets under data/ are re-included below.
+data/
+!hamexam/data/
+!nfc/data/
+nfc/data/*
+!nfc/data/keys*.txt
+!nfc/data/emv_*.txt
+!nfc/data/nfc_vendors.txt
+!nfc/data/SOURCES.md
+
+.claude/
+
+# Crown copyright: fetched on the device by hamexam/fetch_canada.py, never committed
+hamexam/data/ca_*.json

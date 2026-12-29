@@ -1,0 +1,536 @@
+# ~/.config/cp0/settings: your setup, one NAME=value per line. Generated from the
+# apps' settings.toml files by tools/settings.py; don't edit the copy in the repo.
+#
+# Every line is optional: an app whose setting is missing shows a setup screen or
+# runs without that feature. Values are looked up in this order:
+#   1. the environment as CP0_NAME (handy for tests: CP0_HOME_URL=... cp0-app test home)
+#   2. ~/.config/cp0/settings (this file)
+#   3. ~/.config/cp0/settings.d/*.conf (layers, e.g. a private profile's file)
+# `cp0-app settings NAME` shows what an app reads and where each value came from;
+# `cp0-app set KEY value` edits this file for you.
+#
+# Tokens and passwords never go here: `cp0-secret set NAME` (typed on the device)
+# or a file at ~/.config/cp0/tokens/NAME.
+
+# ------------------------------------------------------------------ shared
+# Where you are when there is no GPS fix, as lat,lon or lat,lon,alt_m; used by weather, sdr, agents and others
+#LOCATION=51.5074,-0.1278
+# Measurement system for apps that show distances and speeds
+#   one of: metric, imperial
+#UNITS=imperial
+# Two-letter country code, for region-specific data such as camera lists
+#COUNTRY=US
+# Folder where `cp0-app new` creates apps; set it when your own apps live in a separate repo
+#APPS_NEW_ROOT=~/site/apps
+# More app folders, colon-separated, searched after ~/apps (for example your private apps)
+#APPS_EXTRA=~/site/apps
+# 1 makes `cp0-app install` commit the app's folder and push it; turn on when ~/apps is a clone of your own fork
+#   one of: 0, 1
+#APPS_GIT_SAVE=0
+# Path of the agent backends file (models, voice, build hosts)
+#AGENT_PROVIDERS=~/.config/cp0/agent-providers.toml
+# Comma list of provider/model names that alt cycles through, first is the default; overrides the providers file
+#AGENT_MODELS=local/qwen3,cloud/glm-4.6
+# Comma list of tools the agent may call; all for every tool, none for a model without tool calling
+#AGENT_TOOLS=read,grep,find,ls
+# Reasoning effort passed to the model when the providers file doesn't set one for it
+#AGENT_THINKING=medium
+# Comma list of extra paths that agent turns on a cloud model can't read
+#AGENT_CLOUD_HIDE=~/private,~/notes-outbox
+# Address of a voice front server that does both speech to text and text to speech
+#VOICE_URL=https://voice.example.com
+# File holding the voice front's access token
+#VOICE_TOKEN_FILE=~/.config/voice/token
+# OpenAI-style speech to text endpoint; a comma list is tried in order
+#AGENT_STT_URL=http://192.168.1.20:8000/v1/audio/transcriptions
+# Speech to text model name sent with each request; a comma list matches AGENT_STT_URL in order
+#AGENT_STT_MODEL=whisper-1
+# Words that help speech to text spell names and jargon you say often
+#AGENT_STT_PROMPT=Cardputer, Tailscale, Wi-Fi, Bluetooth
+# OpenAI-style text to speech endpoint
+#AGENT_TTS_URL=http://192.168.1.20:8000/v1/audio/speech
+# Text to speech model name
+#AGENT_TTS_MODEL=tts-1
+# Text to speech voice name
+#AGENT_TTS_VOICE=alloy
+# Which [voice] host from the providers file speaks and listens until you pick another
+#VOICE_HOST=gpu-box
+# no means never wake a sleeping speech host; whatever is already up answers
+#   one of: yes, no
+#VOICE_WAKE=yes
+# no means a voice job result nobody picks up is never pushed to your phone
+#   one of: yes, no
+#VOICE_PUSH=yes
+# Audio format asked from the voice server, opus or wav16; unset uses opus when libopusfile is installed
+#VOICE_AUDIO=wav16
+# Build service that compiles native (Rust, C++) programs for the code app; also read from env CP0_BUILD_NATIVE_URL
+#build_native_url=http://192.168.1.20:8096
+# Serial port of a GPS receiver, when auto-detection picks the wrong one
+#GPS_PORT=/dev/ttyUSB0
+# Baud rate of that GPS receiver; unset tries the common rates
+#GPS_BAUD=9600
+# USB Wi-Fi interface for monitor-mode apps, or auto to pick the best adapter plugged in
+#WIFI_ADAPTER=wlan1
+# Force how an RTL-SDR dongle tunes HF (below 24 MHz); off disables HF, unset uses what the dongle supports
+#   one of: native, direct, direct2, off
+#RTLSDR_HF=direct
+# Where the Meshtastic radio is: a serial port, tcp, host:port, or auto
+#MESHTASTIC_PORT=/dev/ttyACM0
+# Where the MeshCore radio is: a serial port, tcp, host:port, or auto
+#MESHCORE_PORT=/dev/ttyACM0
+# BlueZ adapter path for Bluetooth scans when you have more than one (environment only, CP0_BT_ADAPTER)
+#BT_ADAPTER=/org/bluez/hci1
+# Magnetic declination in degrees east, for true-north headings (environment only, CP0_DECLINATION)
+#DECLINATION=-12.5
+# DRM card index of the HDMI output, if apps that draw on HDMI pick the wrong screen (environment only, CP0_HDMI_CARD)
+#HDMI_CARD=1
+# One more CA bundle (PEM path) to trust for HTTPS, for a private CA you don't want system-wide; a CA installed in the system store is already trusted
+#TLS_CA_FILE=~/.config/cp0/homelab-ca.pem
+# Comma list of hosts whose HTTPS certificate is NOT checked (a host covers its subdomains, .lan covers every *.lan). Only for self-signed boxes on a network you trust
+#TLS_INSECURE_HOSTS=printer.lan,.home.arpa
+# When the local model is off, code and arduino hand the turn to a cloud model you configured. 0 = never leave the local model
+#   one of: 0, 1
+#CLOUD_FALLBACK=1
+
+# ------------------------------------------------------------------ agent
+# Your SearXNG search server, for the agent's web search
+#SEARXNG_URL=https://search.example.com
+# Home Assistant address, for the agent's Home Assistant skill
+#HOME_URL=https://ha.example.com
+# Faster Home Assistant address on your home Wi-Fi, tried second; optional
+#HOME_LAN_URL=http://192.168.1.10:8123
+# user@host of your notes server, so the agent can search your notes; unset means no remote notes (environment only, CP0_NOTES_READ_HOST)
+#NOTES_READ_HOST=notes@192.168.1.10
+# Input mode the app starts in until you switch it
+#   one of: type, dictate, talk
+#AGENT_MODE=type
+# When answers are read aloud: off, auto (answers to spoken questions), or always
+#   one of: off, auto, always
+#AGENT_SPEAK=off
+# 1 keeps the mic open in talk mode so you don't hold space
+#   one of: 0, 1
+#AGENT_HANDS_FREE=
+# 1 listens a few more seconds for a follow-up after a spoken answer
+#   one of: 0, 1
+#AGENT_TALK_FOLLOWUP=0
+# 0 stops talk mode from opening the camera while you speak, in case you ask about what it sees
+#   one of: 0, 1
+#AGENT_LOOK_EARLY=1
+# Seconds an agent turn may run before it stops at the next step
+#AGENT_MAX_TIME=300
+# Tool calls allowed in one turn
+#AGENT_MAX_STEPS=25
+# Seconds of quiet that end a talk take; 0 means only space ends it
+#AGENT_TALK_SILENCE=1.5
+# Seconds of quiet that end a hands-free take
+#AGENT_HF_SILENCE=0.9
+# Hands-free talk may listen through a Bluetooth headset (keeps it in the 8 kHz call profile while listening)
+#   one of: 0, 1
+#AGENT_HANDS_FREE_BT=0
+# Path of your agent notes file (APPEND_USER.md), e.g. in a private profile repo; unset = the catalog's blank template. Edits commit in the repo that holds it
+#AGENT_USER_NOTES=~/site/agents/APPEND_USER.md
+# secret ha-token: Home Assistant long-lived access token (file ~/.config/cp0/tokens/ha-token): in Home Assistant, your profile > Security (cp0-secret set ha-token)
+
+# ------------------------------------------------------------------ alerts
+# Your ntfy server address
+#ALERTS_URL=https://ntfy.example.com
+# The ntfy topic to read
+#ALERTS_TOPIC=alerts
+# secret ntfy-token: ntfy access token, sent as a Bearer token (file ~/.config/cp0/tokens/ntfy-token) (cp0-secret set ntfy-token)
+
+# ------------------------------------------------------------------ arcade
+# Your RomM server address
+#ARCADE_URL=https://romm.example.com
+# 0 skips TLS certificate checks, for a server with a self-signed certificate
+#   one of: 0, 1
+#ARCADE_VERIFY_TLS=1
+# secret ROMM_USER: RomM user name (cp0-secret set ROMM_USER)
+# secret ROMM_PASS: RomM password (cp0-secret set ROMM_PASS)
+# secret ROMM_URL: Older place for the RomM address, still read when ARCADE_URL is unset; use ARCADE_URL instead (cp0-secret set ROMM_URL)
+
+# ------------------------------------------------------------------ arduino
+# Build servers as a comma list of name=url, tried in order; replaces the providers file's [[builder]] list
+#FLASHER_BUILDERS=gpu-box=http://192.168.1.20:8095,server=http://192.168.1.10:8095
+# Name of the secret that holds the build servers' access token
+#FLASHER_BUILD_TOKEN=flasher-build
+# Git remote base where firmware projects are pushed; also read from env CP0_FIRMWARE_REMOTE
+#firmware_remote=ssh://git@git.example.com:2222/you/
+# SSH key used to push firmware projects; also read from env CP0_FIRMWARE_SSH_KEY
+#firmware_ssh_key=~/.ssh/firmware_deploy
+# Comma list of provider/model names for the firmware agent, first is the default; falls back to AGENT_MODELS
+#FLASHER_MODELS=local/qwen3-coder
+# Folder that holds your firmware projects (environment only, CP0_FIRMWARE_DIR)
+#FIRMWARE_DIR=~/firmware
+# esptool command used to flash ESP32 boards (environment only, CP0_ESPTOOL)
+#ESPTOOL=esptool.py
+# Serial speed for flashing (environment only, CP0_FLASH_BAUD)
+#FLASH_BAUD=115200
+# Build attempts the firmware agent makes before giving up (environment only, CP0_FW_MAX_TRIES)
+#FW_MAX_TRIES=5
+# avrdude settings for an AVR board the arduino app doesn't know: part,programmer,baud[,touch]
+#FLASHER_AVR_PARAMS=atmega328p,arduino,115200
+
+# ------------------------------------------------------------------ attackwatch
+# Show simulated deauth bursts on the device with no adapter (labelled SAMPLE, never sounds the alarm)
+#   one of: 0, 1
+#SENTRY_DEMO=0
+
+# ------------------------------------------------------------------ bugsweep
+# Fixed SDR gain in dB (0 to 50); auto gain clips on strong local stations
+#BUGSWEEP_GAIN=30
+# dB a room must beat its baseline by to count as a change (3 to 40)
+#BUGSWEEP_DIFF=10.0
+# dB over baseline, in a band bugs use, that raises an alert (6 to 60)
+#BUGSWEEP_ALERT=20.0
+# 0 turns off the filter that hides the SDR's own spur at each tuned frequency, which otherwise looks like a carrier
+#   one of: 0, 1
+#BUGSWEEP_NOTCH=1
+
+# ------------------------------------------------------------------ camera
+# Folder where photos are saved (environment only, CP0_CAMERA_DIR)
+#CAMERA_DIR=~/Pictures
+
+# ------------------------------------------------------------------ cellwatch
+# Which cell bands exist where you are: us, or other for the rest of the world
+#   one of: us, other
+#CELLWATCH_REGION=us
+# Comma list of GSM bands to scan; unset uses the region's usual bands
+#CELLWATCH_BANDS=GSM850,EGSM
+# Name of the place whose baseline is used until you pick one in the app
+#CELLWATCH_PLACE=home
+# SDR gain in dB for the scan; unset or auto lets the tuner decide
+#CELLWATCH_GAIN=40
+# dB over a band's noise floor that counts as a strong, close cell
+#CELLWATCH_STRONG_DB=20.0
+# Absolute power level that counts as strong when the scan reports no noise floor
+#CELLWATCH_STRONG_ABS_DB=120.0
+# kHz a cell's clock offset may stray from the others before it looks suspicious
+#CELLWATCH_CLOCK_KHZ=3.0
+
+# ------------------------------------------------------------------ clonewatch
+# Wi-Fi interface to watch with, or auto to find the USB adapter
+#APWATCH_IFACE=wlan1
+
+# ------------------------------------------------------------------ code
+# Git repository URL your code projects are pushed to (one repo holds them all); also read from env CP0_CODE_REMOTE
+#code_remote=ssh://git@git.example.com:2222/you/code-projects.git
+# SSH key used to push projects to that remote; also read from env CP0_CODE_SSH_KEY
+#code_ssh_key=~/.ssh/code_deploy
+# Comma list of provider/model names for the code agent, first is the default; falls back to AGENT_MODELS
+#CODE_MODELS=local/qwen3-coder
+# Folder that holds your code projects (environment only, CP0_CODE_DIR)
+#CODE_DIR=~/code
+# Memory level where a running project server gets throttled (environment only, CP0_CODE_MEM_HIGH)
+#CODE_MEM_HIGH=80M
+# Memory limit where a running project server gets stopped (environment only, CP0_CODE_MEM_MAX)
+#CODE_MEM_MAX=96M
+# Swap a running project server may use (environment only, CP0_CODE_MEM_SWAP)
+#CODE_MEM_SWAP=32M
+# Address the code projects' servers listen on (every interface by default; the host firewall decides who can reach them)
+#CODE_BIND=127.0.0.1
+
+# ------------------------------------------------------------------ devices
+# Your own names for USB hub ports, as a comma list of port=name; replaces the built-in names
+#GEAR_USB_PORTS=2=left USB-A,3=USB-C
+
+# ------------------------------------------------------------------ eviltwin
+# Network name the rogue AP broadcasts by default; you can still change it on screen
+#EVILTWIN_SSID=Cafe Guest
+# Wi-Fi interface to bring the rogue AP up on, or auto to pick a spare adapter
+#EVILTWIN_IFACE=wlan1
+
+# ------------------------------------------------------------------ findcam
+# Two-letter country code whose OpenStreetMap camera list is downloaded
+#FINDCAM_COUNTRY=DE
+# Distance units on screen
+#   one of: metric, imperial
+#FINDCAM_UNITS=imperial
+# Overpass API server for camera map data; unset tries the public servers
+#FINDCAM_OVERPASS=https://overpass.example.com/api/interpreter
+# Wi-Fi interface for scans, or auto for the built-in radio
+#FINDCAM_IFACE=wlan0
+# 0 turns off the Bluetooth part of the scan
+#   one of: 0, 1
+#FINDCAM_BLE=1
+# Where the position comes from; off stops findcam from using GPS
+#   one of: auto, gpsd, serial, off
+#FINDCAM_GPS=auto
+
+# ------------------------------------------------------------------ floodwatch
+# New random Bluetooth addresses per window that raise an alert (at least 4)
+#BLEWATCH_MIN=20
+# Signal floor in dBm; raise it toward -50 to count only nearby devices
+#BLEWATCH_RSSI=-60
+
+# ------------------------------------------------------------------ geiger
+# Which counter to read; auto finds a USB counter, else uses the GPIO tube
+#   one of: auto, gpio, gmc, radiacode
+#GEIGER_SOURCE=auto
+# Serial port of a GQ GMC counter; unset finds it by USB ID
+#GEIGER_PORT=/dev/ttyUSB0
+# Baud rates to try on a GMC counter, comma list
+#GEIGER_BAUD=115200,57600
+# Bluetooth address of a RadiaCode; unset means connect over USB
+#GEIGER_RADIACODE_BLE=AA:BB:CC:DD:EE:FF
+# Tube model on a GPIO counter board, which sets the dose conversion
+#   one of: M4011, J305
+#GEIGER_TUBE=M4011
+# BCM GPIO pin the counter board's pulse line is on
+#GEIGER_PIN=22
+# Pulse edge to count on the GPIO line
+#   one of: falling, rising
+#GEIGER_EDGE=falling
+# Pull-up on the GPIO line
+#   one of: pull-up, disabled
+#GEIGER_BIAS=pull-up
+# uSv/h per count per minute for a calibrated tube; overrides the tube's estimate
+#GEIGER_USV_PER_CPM=0.0065
+# 0 silences the click on each count
+#   one of: 0, 1
+#GEIGER_CLICK=1
+
+# ------------------------------------------------------------------ hashcatch
+# Interface responder listens on, or auto for the active LAN interface
+#CATCH_IFACE=wlan0
+
+# ------------------------------------------------------------------ hass
+# Home Assistant address, used when you're away from home
+#HOME_URL=https://ha.example.com
+# Faster address on your home Wi-Fi, tried second; optional
+#HOME_LAN_URL=http://192.168.1.10:8123
+# Read voice replies aloud; falls back to AGENT_SPEAK when unset
+#   one of: off, on, auto, always
+#HOME_SPEAK=off
+# secret ha-token: Long-lived access token (file ~/.config/cp0/tokens/ha-token): in Home Assistant, your profile > Security (cp0-secret set ha-token)
+
+# ------------------------------------------------------------------ lanwatch
+# Seconds between network scans (at least 10)
+#LANWATCH_INTERVAL=30
+# Folder for the saved baseline and history
+#LANWATCH_DIR=~/.local/share/lanwatch
+
+# ------------------------------------------------------------------ logic
+# Pin profile to start in; unset picks tigard-uart when a Tigard is plugged in too, else plain
+#   one of: plain, tigard-spi, tigard-jtag, tigard-i2c, tigard-swd, tigard-uart
+#LOGIC_PROFILE=
+# Sample rate in Hz
+#LOGIC_RATE=4000000
+# Samples per capture
+#LOGIC_SAMPLES=1000000
+# 0 stops the app from using a Tigard's FTDI chip as a logic analyzer when no fx2lafw board is plugged in
+#   one of: 0, 1
+#LOGIC_TIGARD_LA=1
+
+# ------------------------------------------------------------------ lookup
+# secret SHODAN_KEY: Shodan API key for fuller host lookups; without it the free InternetDB lookup is used (cp0-secret set SHODAN_KEY)
+
+# ------------------------------------------------------------------ map
+# APRS frequency in MHz for the stations layer; 144.800 in Europe
+#APRS_MHZ=144.800
+
+# ------------------------------------------------------------------ mitm
+# LAN interface to ARP-spoof on; unset auto-detects the active interface
+#MITM_IFACE=wlan0
+
+# ------------------------------------------------------------------ morse
+# Sending speed in words per minute (5 to 60)
+#MORSE_WPM=20
+
+# ------------------------------------------------------------------ music
+# Your Subsonic or Navidrome server address
+#MUSIC_URL=https://music.example.com
+# 0 skips TLS certificate checks, for a server with a self-signed certificate
+#   one of: 0, 1
+#MUSIC_VERIFY_TLS=1
+# secret NAVIDROME_USER: Music server user name (cp0-secret set NAVIDROME_USER)
+# secret NAVIDROME_PASS: Music server password (cp0-secret set NAVIDROME_PASS)
+# secret NAVIDROME_URL: Older place for the server address, still read when MUSIC_URL is unset; use MUSIC_URL instead (cp0-secret set NAVIDROME_URL)
+
+# ------------------------------------------------------------------ news
+# Audiobookshelf address that holds your audio news briefings
+#NEWS_URL=https://abs.example.com
+# Name of the podcast (library item) to list
+#NEWS_PODCAST=News Brief
+# Check the server's HTTPS certificate. 0 only for a self-signed server you trust
+#   one of: 0, 1
+#NEWS_VERIFY_TLS=1
+# mpv audio output (null for silent tests)
+#NEWS_AO=pulse
+# Start volume for mpv, 0-100 (0 for silent tests)
+#NEWS_VOLUME=70
+# secret abs-token: Audiobookshelf API key (read from ~/.config/cp0/tokens/abs-token or ~/.config/homelab/abs-token) (cp0-secret set abs-token)
+
+# ------------------------------------------------------------------ notes
+# user@host of the server your new notes are synced to; unset means notes stay in the outbox
+#NOTES_DROP_HOST=notes@192.168.1.10
+# SSH key used to send notes to that server
+#NOTES_DROP_KEY=~/.ssh/cp0_notes_drop
+# user@host of the server notes are read from; unset means no remote notes
+#NOTES_READ_HOST=notes@192.168.1.10
+# SSH key used to read notes from that server
+#NOTES_READ_KEY=~/.ssh/cardputer-read
+# Comma list of apps allowed to read your notes through the reader
+#NOTES_READ_APPS=notes,agents
+# Folder where new notes wait until they are synced (environment only, CP0_NOTES_OUTBOX)
+#NOTES_OUTBOX=~/notes-outbox
+
+# ------------------------------------------------------------------ nrf52840
+# Which nRF52840 dongle you have; picks the bootloader and firmware assets
+#   one of: pca10059, makerdiary, april
+#NRF52840_BOARD=pca10059
+# Flashing method; unset follows the board (DFU for pca10059, UF2 for the others)
+#   one of: dfu, uf2
+#NRF52840_FLASH=dfu
+
+# ------------------------------------------------------------------ opsec
+# Bland hostname that travel mode suggests
+#OPSEC_HOSTNAME=debian
+# Bland Bluetooth name that travel mode suggests
+#OPSEC_BT_ALIAS=BT Device
+
+# ------------------------------------------------------------------ pinewatch
+# Interface used to listen for rogue-AP beacons, or auto for the built-in radio
+#PINEAP_IFACE=wlan0
+# Distinct unrelated SSIDs from one radio before it is flagged as a PineAP/karma AP
+#PINEAP_MIN=8
+
+# ------------------------------------------------------------------ remote
+# JSON file with your MQTT broker (host, port, username, password, discovery_prefix), so IR buttons show up in Home Assistant
+#IR_MQTT_CONFIG=~/.config/cp0/ir-mqtt.json
+
+# ------------------------------------------------------------------ revshell
+# Address the target connects back to in generated payloads; unset uses this device's LAN IP
+#SHELL_LHOST=10.0.0.5
+# Port the listener binds and payloads call back to
+#SHELL_LPORT=9001
+
+# ------------------------------------------------------------------ skimmer
+# Length of one Bluetooth scan in seconds (5 to 600)
+#SKIMMER_SECONDS=30
+# Signal in dBm that counts as standing right at the device (-100 to 0)
+#SKIMMER_NEAR=-60
+
+# ------------------------------------------------------------------ sonify
+# Folder where recordings of what you hear are saved (environment only, CP0_REC_DIR)
+#REC_DIR=~/sounds/field
+# Folder where waterfall snapshots of a radio band are saved (environment only, CP0_RF_DIR)
+#RF_DIR=~/Pictures/rf
+
+# ------------------------------------------------------------------ spectrum
+# Your FM stations, as a comma list of name=MHz
+#SDR_FM_PRESETS=jazz=88.3,news=93.9
+
+# ------------------------------------------------------------------ spend
+# Your Sure (or Maybe) finance server address
+#SPEND_URL=https://sure.example.com
+# secret sure-key: Sure API key, sent as X-Api-Key (file ~/.config/cp0/tokens/sure-key) (cp0-secret set sure-key)
+
+# ------------------------------------------------------------------ status
+# A tailnet machine name whose HTTPS port is probed on the network page; a failed probe is a warning
+#STATUS_PING=server
+# Version tag of your own gh0st build; a gh0st version without it is a warning
+#STATUS_FORK=myfork
+# Comma list of apt packages you keep on hold; a missing hold is a warning
+#STATUS_HOLDS=gh0st,gh0st-term
+
+# ------------------------------------------------------------------ tailscale
+# Your own Headscale or Tailscale control server; leave unset for tailscale.com
+#TAILSCALE_LOGIN_SERVER=https://headscale.example.com
+
+# ------------------------------------------------------------------ tigard
+# pyftdi URL of the Tigard's SPI/I2C/JTAG port, if yours enumerates differently
+#TIGARD_FTDI_URL=ftdi://ftdi:2232h/2
+# UART baud rate picked first in the baud menu; unset picks auto-detect
+#TIGARD_BAUD=115200
+# I2C bus speed in Hz
+#TIGARD_I2C_HZ=100000
+# flashrom SPI clock divisor, even, 2 or more (4 is 15 MHz); higher is slower and more forgiving of long wires
+#TIGARD_SPI_DIVISOR=4
+# JTAG clock in kHz
+#TIGARD_JTAG_KHZ=1000
+# Sample rate in Hz for watch mode
+#TIGARD_WATCH_RATE=8000000
+# Samples per capture in watch mode
+#TIGARD_WATCH_SAMPLES=4000000
+
+# ------------------------------------------------------------------ todo
+# Your Vikunja server address
+#TODO_URL=https://todo.example.com
+# secret vikunja-token: Vikunja API token, sent as a Bearer token (file ~/.config/cp0/tokens/vikunja-token): in Vikunja, Settings > API Tokens (cp0-secret set vikunja-token)
+
+# ------------------------------------------------------------------ trackers
+# 0 judges a tracker on time alone, without checking that you moved
+#   one of: 0, 1
+#TRACKERS_NEED_MOVE=1
+# Wi-Fi interface for the place scans that tell whether you moved, or auto
+#TRACKERS_IFACE=wlan0
+# 0 stops the movement check from using a GPS fix
+#   one of: 0, 1
+#TRACKERS_GPS=1
+
+# ------------------------------------------------------------------ tunnel
+# user@host of your own SSH box the reverse tunnel dials out to
+#IMPLANT_SSH_TARGET=me@vps.example.com
+# sshd port on your box
+#IMPLANT_SSH_PORT=22
+# Port opened on your box, forwarded back to this device's sshd
+#IMPLANT_REMOTE_PORT=2222
+# This device's own sshd port that the tunnel exposes
+#IMPLANT_LOCAL_PORT=22
+# Identity file for the outbound SSH connection, optional
+#IMPLANT_SSH_KEY=~/.ssh/id_ed25519
+
+# ------------------------------------------------------------------ tv
+# Address of your Android or Google TV for adb; port 5555 is added when you leave it out
+#TV_ADDR=192.168.1.20
+
+# ------------------------------------------------------------------ uhfrfid
+# Serial port of the UHF RFID reader; unset finds a USB reader, else uses the cap's UART
+#UHF_PORT=/dev/ttyUSB0
+
+# ------------------------------------------------------------------ uptime
+# Tailnet machines to show, as a comma list of label=machine name (or just the name)
+#PULSE_HOSTS=nas=nas-01,router
+# Services to probe, as a comma list of label=host[:port] or label=https://host[:port]/
+#PULSE_SERVICES=web=https://www.example.com,ssh=192.168.1.10:22
+# Grafana address, for CPU, memory and disk figures per host
+#PULSE_METRICS_URL=https://grafana.example.com
+# uid of the Prometheus datasource in Grafana
+#PULSE_METRICS_DS=prometheus-main
+# Which pulse hosts have node_exporter data, as a comma list of label=instance (or just label when they match)
+#PULSE_METRICS_HOSTS=nas=nas-01:9100,router
+# File holding the Grafana token, if you keep it outside the GRAFANA_TOKEN secret
+#PULSE_GRAFANA_TOKEN_FILE=~/.config/cp0/tokens/grafana-token
+# secret GRAFANA_TOKEN: Grafana service account token with viewer access (cp0-secret set GRAFANA_TOKEN)
+
+# ------------------------------------------------------------------ visuals
+# Folder the photo slideshow shows pictures from (environment only, CP0_PICTURES)
+#PICTURES=~/Pictures
+
+# ------------------------------------------------------------------ wardrive
+# Folder where a note and map of each finished run are written, for example a notes outbox
+#WARDRIVE_EXPORT_DIR=~/notes-outbox/wardrive
+# Distance units on screen
+#   one of: metric, imperial
+#WARDRIVE_UNITS=metric
+# 0 turns off Bluetooth logging
+#   one of: 0, 1
+#WARDRIVE_BLE=1
+# 0 silences the beep when a watchlist network shows up
+#   one of: 0, 1
+#WARDRIVE_ALERT_SOUND=1
+# secret wigle: WiGLE API name and token as name:token, for uploading runs: on wigle.net, Account > API Token (cp0-secret set wigle)
+
+# ------------------------------------------------------------------ weather
+# Forecast API base address; the default is the US National Weather Service, which needs no key
+#WEATHER_API=https://weather.example.com
+# Older name for LOCATION, still read when LOCATION is unset; use LOCATION instead
+#WEATHER_HOME=51.5074,-0.1278
+
+# ------------------------------------------------------------------ webscan
+# Target prefilled in the scan box when the app opens
+#WEBSCAN_DEFAULT_TARGET=http://192.168.1.1
+
+# ------------------------------------------------------------------ wiki
+# Folders searched for Kiwix .zim files, colon-separated (environment only, CP0_WIKI_DIRS)
+#WIKI_DIRS=~/kiwix:/data/kiwix

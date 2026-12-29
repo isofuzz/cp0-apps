@@ -1,0 +1,116 @@
+nrf52840 — host-side control panel for the nRF52840 USB dongle
+==============================================================
+
+The nRF52840 USB dongle is a flashable multi-tool: it runs ONE firmware image
+at a time. This app = pick a mode -> flash the firmware for it -> the UI becomes
+a frontend for whatever that firmware does, by parsing/driving its USB-serial.
+
+    mode "esb"    LOGITacker              ESB / MouseJack: sniff wireless kbd/mouse
+                  RoganDawes/LOGITacker   dongles + keystroke injection
+    mode "ble"    Sniffle                 BLE: sniff adverts + connections
+                  nccgroup/Sniffle
+    mode "zigbee" nRF Sniffer 802.15.4    Zigbee/802.15.4: capture -> pcap
+                  NordicSemiconductor/nRF-Sniffer-for-802.15.4
+    mode "ble_hijack"   InjectaBLE        (future / stub: no viewer yet)
+    mode "zigbee_coord" zigpy / ZBOSS     (future / stub: no viewer yet)
+
+Folder: radio.  Label: nRF52840.
+Keys: enter select/flash/inject · r redetect/rescan · </> channel (zigbee) ·
+      o capture (zigbee) · y/n confirm · ? help · esc back/quit.
+
+Files
+-----
+  main.py       cp0 UI only (home, flash flow, per-mode viewers, settings).
+  backend.py    UI-FREE, importable driver: detect(), mode()/set_mode(), the
+                three serial parsers, the capture generators, a pcap writer, and
+                FAKE sources. NO cp0 import.
+  firmware.py   UI-FREE: mode->firmware mapping, GitHub fetch, and flash
+                (nrfutil DFU / UF2 copy). NO cp0 import.
+  data/         state.json (the flashed mode), firmware/ (downloaded images),
+                *.pcap (captures). Override root with CP0_NRF52840_DATA.
+
+One firmware at a time
+----------------------
+The flashed "mode" is a property of the whole dongle, not of one capture. We
+record what we flashed in data/state.json; the dongle is NOT re-probed for it
+(the different firmwares share no identity query we trust). Switching modes
+means reflashing.
+
+Consumer pattern (backend.py is meant to be shared)
+---------------------------------------------------
+backend.py is deliberately UI-free so other apps can consume the dongle's
+capture later, without owning this UI. Intended use:
+
+    import backend as nrf
+    st = nrf.detect()
+    if st.present and nrf.mode() == "ble":
+        for adv in nrf.capture_ble(cancel=ev):      # BleAdv objects
+            ...                                       # wardrive GPS-tags each
+
+  * wardrive  -> GPS-tag capture_ble() / capture_dot15() events
+  * btradar   -> consume capture_ble() as another BLE source
+  * jacker    -> consume capture_esb() (USB-dongle sibling of its nRF24 path)
+
+Each capture generator yields the SAME object type whether real or FAKE, so a
+consumer only branches on detect()/mode(). To promote this to a shared module,
+move backend.py to apps/sdk/python/ (as cc1101.py / chatradio were) and import
+it; nothing in it depends on this app. NOT wired into those apps yet — this is
+the clean hand-off, documented.
+
+Configuration (cp0.setting / env / ~/.config/cp0/settings)
+----------------------------------------------------------
+  NRF52840_BOARD  pca10059 (default) | makerdiary | april
+  NRF52840_FLASH  dfu | uf2    (default: the board's native method)
+Board + method decide the firmware build and the flash mechanism, because the
+dongle variant (Nordic PCA10059 / Makerdiary / April Brother) is TBD.
+
+HARDWARE / FIRMWARE-dependent — needs the dongle to verify
+----------------------------------------------------------
+Everything below runs only off FAKE data until a dongle is in hand:
+  * detection: which /dev/ttyACM*, the VID/PID match (Nordic 0x1915:0x154B is
+    the nRF Sniffer app id), and the DFU/UF2 volume mount path.
+  * flashing: the nrfutil DFU subcommand/flags, the UF2 mount/copy, and the
+    RESET-to-bootloader trigger. Entirely unverified.
+  * firmware fetch: the GitHub release asset names are best-guess matches.
+  * real serial parsing: the FAKE samples are faithful to the sourced formats
+    (below), but live byte alignment and interleaved log lines must be confirmed.
+  * ESB/LOGITacker active side: the real write of each CLI command (inject,
+    enum, pair, store, options) to the dongle, and parsing each command's reply,
+    are UNVERIFIED -- tokens are sourced, the live effect + reply framing need
+    the dongle. FAKE simulates a plausible result.
+  * per-board firmware builds: the exact nRF52840 target for each tool.
+
+Sourced serial/output formats (what the parsers expect)
+-------------------------------------------------------
+LOGITacker (ESB): CDC-ACM CLI, prompt "LOGITacker (<mode>) $ ". A `devices` row:
+    AE:C7:93:48:36 Logitech device, keyboard: yes (encrypted, key known), mouse: yes
+  Address = 5 colon hex bytes; log lines start "<info> LOGITACKER_...:" (skipped).
+  ESB is the one firmware here with TX. Its full active side is exposed by the
+  shared driver's EsbTool (and the inject() one-shot), not just capture:
+    inject    = `inject target <addr>` then `inject execute` (script built from
+                `script string "..."` / `script press GUI R` / `script delay ms`)
+    enumerate = `active_enum <addr>` / `passive_enum <addr>`
+    pair      = `pair device [<addr>]` (forced) / `pair sniff run` (passive)
+    store     = `devices storage save|load|list <addr>`
+    options   = `options inject language us|de`, `options store`
+    command() = generic escape hatch for any other LOGITacker CLI line
+  The ESB viewer's inject + `e` (active enum) route through the shared driver
+  (DRY); both are confirm-gated. Command tokens sourced from the LOGITacker
+  README; the live effect + per-command reply parsing need the dongle.
+Sniffle (BLE): base64-framed binary at 2000000 baud; the python_cli prints a
+  per-packet block (Timestamp/Length/RSSI/Channel, AdvA/AdvType, AdvData). The
+  field names are sourced; the exact column layout is in packet_decoder.py and
+  must be confirmed. nRF52840 needs the port passed explicitly (its auto-detect
+  only knows TI/Sonoff VID/PIDs).
+nRF Sniffer 802.15.4 (Zigbee): ASCII CDC-ACM. Host writes `sleep`, `shell echo
+  off`, `channel <N>`, `receive`; firmware emits (verbatim regex):
+    received: <hex> power: <int> lqi: <uint> time: <int>
+  The last 2 bytes (FCS) are dropped; frames go into a libpcap (magic
+  0xa1b2c3d4, snaplen 255, DLT 230 = IEEE802_15_4_NOFCS). This path is
+  implemented to spec but still unverified.
+
+Test
+----
+  tools/cp0-preview apps/nrf52840
+  CP0_HEADLESS=1 python3 backend.py selftest
+  CP0_HEADLESS=1 python3 firmware.py selftest

@@ -1,0 +1,13 @@
+# status: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.STATUS_PING]
+about = "A tailnet machine name whose HTTPS port is probed on the network page; a failed probe is a warning"
+example = "server"
+
+[settings.STATUS_FORK]
+about = "Version tag of your own gh0st build; a gh0st version without it is a warning"
+example = "myfork"
+
+[settings.STATUS_HOLDS]
+about = "Comma list of apt packages you keep on hold; a missing hold is a warning"
+example = "gh0st,gh0st-term"

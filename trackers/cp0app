@@ -1,0 +1,5 @@
+name=trackers
+label=trackers
+kind=python
+folder=radio/bluetooth
+terminal=false

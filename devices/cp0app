@@ -1,0 +1,5 @@
+name=devices
+label=devices
+kind=python
+folder=hardware
+terminal=false

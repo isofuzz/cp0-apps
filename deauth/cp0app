@@ -1,0 +1,5 @@
+name=deauth
+label=deauth
+kind=python
+folder=radio/wifi
+terminal=false

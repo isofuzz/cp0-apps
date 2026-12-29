@@ -1,0 +1,5 @@
+name=arduino
+label=arduino
+kind=python
+folder=hardware
+terminal=false

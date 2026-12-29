@@ -1,0 +1,9 @@
+# sonify: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.REC_DIR]
+about = "Folder where recordings of what you hear are saved (environment only, CP0_REC_DIR)"
+default = "~/sounds/field"
+
+[settings.RF_DIR]
+about = "Folder where waterfall snapshots of a radio band are saved (environment only, CP0_RF_DIR)"
+default = "~/Pictures/rf"

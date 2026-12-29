@@ -1,0 +1,5 @@
+name=badbt
+label=badbt
+kind=python
+folder=radio/bluetooth
+terminal=false

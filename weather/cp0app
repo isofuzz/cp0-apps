@@ -1,0 +1,5 @@
+name=weather
+label=weather
+kind=python
+folder=tools
+terminal=false

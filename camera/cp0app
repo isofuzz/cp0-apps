@@ -1,0 +1,5 @@
+name=camera
+label=camera
+kind=python
+folder=camera
+terminal=false

@@ -1,0 +1,5 @@
+name=sonify
+label=sonify
+kind=python
+folder=sounds
+terminal=false

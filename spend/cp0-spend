@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# JSON CLI for the spend app. Install: ln -sf ~/apps/spend/cp0-spend ~/.local/bin/cp0-spend
+exec python3 "$HOME/apps/spend/cli.py" "$@"

@@ -1,0 +1,46 @@
+# geiger: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.GEIGER_SOURCE]
+about = "Which counter to read; auto finds a USB counter, else uses the GPIO tube"
+default = "auto"
+choices = ["auto", "gpio", "gmc", "radiacode"]
+
+[settings.GEIGER_PORT]
+about = "Serial port of a GQ GMC counter; unset finds it by USB ID"
+example = "/dev/ttyUSB0"
+
+[settings.GEIGER_BAUD]
+about = "Baud rates to try on a GMC counter, comma list"
+default = "115200,57600"
+
+[settings.GEIGER_RADIACODE_BLE]
+about = "Bluetooth address of a RadiaCode; unset means connect over USB"
+example = "AA:BB:CC:DD:EE:FF"
+
+[settings.GEIGER_TUBE]
+about = "Tube model on a GPIO counter board, which sets the dose conversion"
+default = "M4011"
+choices = ["M4011", "J305"]
+
+[settings.GEIGER_PIN]
+about = "BCM GPIO pin the counter board's pulse line is on"
+default = "22"
+
+[settings.GEIGER_EDGE]
+about = "Pulse edge to count on the GPIO line"
+default = "falling"
+choices = ["falling", "rising"]
+
+[settings.GEIGER_BIAS]
+about = "Pull-up on the GPIO line"
+default = "pull-up"
+choices = ["pull-up", "disabled"]
+
+[settings.GEIGER_USV_PER_CPM]
+about = "uSv/h per count per minute for a calibrated tube; overrides the tube's estimate"
+example = "0.0065"
+
+[settings.GEIGER_CLICK]
+about = "0 silences the click on each count"
+default = "1"
+choices = ["0", "1"]

@@ -1,0 +1,5 @@
+name=findcam
+label=findcam
+kind=python
+folder=radio/wifi
+terminal=false

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-handshake: headless JSON CLI for the handshake app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/handshake/cp0-handshake ~/.local/bin/cp0-handshake
+exec python3 "$HOME/apps/handshake/cli.py" "$@"

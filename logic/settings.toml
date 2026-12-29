@@ -1,0 +1,18 @@
+# logic: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.LOGIC_PROFILE]
+about = "Pin profile to start in; unset picks tigard-uart when a Tigard is plugged in too, else plain"
+choices = ["plain", "tigard-spi", "tigard-jtag", "tigard-i2c", "tigard-swd", "tigard-uart"]
+
+[settings.LOGIC_RATE]
+about = "Sample rate in Hz"
+default = "4000000"
+
+[settings.LOGIC_SAMPLES]
+about = "Samples per capture"
+default = "1000000"
+
+[settings.LOGIC_TIGARD_LA]
+about = "0 stops the app from using a Tigard's FTDI chip as a logic analyzer when no fx2lafw board is plugged in"
+default = "1"
+choices = ["0", "1"]

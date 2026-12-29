@@ -1,0 +1,5 @@
+name=webscan
+label=webscan
+kind=python
+folder=net
+terminal=false

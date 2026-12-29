@@ -1,0 +1,5 @@
+name=meshcore
+label=meshcore
+kind=python
+folder=radio/lora
+terminal=false

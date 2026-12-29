@@ -1,0 +1,29 @@
+; Hand-written recipe lines, merged into the generated folder files by
+; `cp0-tool --refresh`. [folder] = the launcher folder; lines start with "- ".
+; Keep each to one line: which command answers which question.
+
+[net]
+- sitrep / who's on my network / anything new: `cp0-tool lanwatch scan` (~12 s) plus `cp0-tool opsec audit --brief`. Not `scan scan`: it port-scans every host one by one (minutes).
+- This device's IP, gateway, DNS, listening ports: `cp0-tool lookup myinfo`.
+- Ports on ONE host: `sudo nmap -sS -Pn -T4 --top-ports 200 --host-timeout 40s <ip>`.
+
+[system]
+- "Is this device leaking anything?": `cp0-tool opsec audit --brief`. The CLI never applies fixes; the user applies them in the opsec app (or ask before doing it yourself).
+- Battery, CPU/RAM/SD, Wi-Fi/mesh, failed units: `cp0-tool status all` (what's plugged in: `cp0-tool devices`), or one section (power, compute, network, hardware, system).
+
+[hardware]
+- "What's plugged in?" / "is X connected?": `cp0-tool devices` (~1 s, one call): `summary` first, `attached[].use` = the command that drives each item, `not_seen` = kit not attached. "What radios do you have?": `cp0-tool devices radios`.
+- Grove hot-plug: `cp0-tool devices grove safe` before plugging a Unit (5 V off), `cp0-tool devices grove live` after (5 V + I2C on, rescans).
+- Live readings (compass, tilt, plus ENV/light units if plugged in): `cp0-tool sensors read`.
+
+[radio/wifi]
+- Nearby Wi-Fi networks: `cp0-tool capture scan` (~3 s). Adapters and monitor-mode ability: `cp0-tool capture adapters`.
+- Rogue/evil-twin AP check: `cp0-tool clonewatch check` (~8 s); Pineapple-style karma radios: `cp0-tool pinewatch check` (~8 s).
+- Capture/deauth/evil-twin work needs a monitor-mode USB adapter (`gear radios` says if one is in) and an explicit request.
+
+[radio/bluetooth]
+- "Is a tracker following me?": `cp0-tool trackers sweep --rounds 4` is a quick look (~15 s); a real verdict needs walking around: `cp0-tool --timeout 700 trackers sweep` (40 rounds, ~10 min).
+- Bluetooth devices nearby: `cp0-tool floodwatch list` (~12 s). BLE spam/flood: `cp0-tool floodwatch check` (~11 s; ALERT just means a busy room unless the user suspects a flood attack). Card-skimmer check at a pump/ATM: `cp0-tool skimmer scan` (~30 s).
+
+[radio/sdr]
+- Every sdr command needs the RTL-SDR (or HackRF) plugged in: check `cp0-tool spectrum state` first.

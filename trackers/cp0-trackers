@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-trackers: headless JSON CLI for the trackers app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/trackers/cp0-trackers ~/.local/bin/cp0-trackers
+exec python3 "$HOME/apps/trackers/cli.py" "$@"

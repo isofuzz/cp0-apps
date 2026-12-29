@@ -1,0 +1,5 @@
+name=motion
+label=motion
+kind=python
+folder=radio/wifi
+terminal=false

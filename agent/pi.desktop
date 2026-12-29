@@ -1,0 +1,6 @@
+[Desktop Entry]
+Name=agent
+Exec=@HOME@/apps/agents/run
+Terminal=false
+Sysplause=false
+Type=Application

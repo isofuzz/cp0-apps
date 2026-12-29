@@ -1,0 +1,562 @@
+#!/usr/bin/env python3
+"""cp0-notes: write notes on the CardputerZero; they land in the Obsidian vault.
+
+Interactive (from the launcher):   cp0-notes          (the screen app, ui.py)
+Scriptable:                        cp0-notes new idea --title "x" --body "y"
+                                   cp0-notes new log --heading "x" < body.txt
+                                   cp0-notes status | sync | outbox
+
+The device holds no copy of the vault. Notes go into a write-only outbox,
+~/notes-outbox (or $CP0_NOTES_OUTBOX), at the path they will have in the vault
+(e.g. Ideas/foo.md). Other apps can drop files there too (wardrive writes its
+run notes and maps there). `cp0-notes sync` (systemd user timer, and after
+every save via cp0-notes-sync.path or systemctl) ships the outbox to the vault's drop (`cardputer-drop`, an ssh
+forced command that can only write) when the mesh is up, and deletes each file
+only after the vault has acknowledged it. Writing works offline.
+
+The vault applies these rules: a new note is created; a daily log entry is
+appended to that day's log (the outbox file holds only the entries the vault
+hasn't got yet, marked `outbox: append` in its frontmatter); a name clash
+becomes `name (cardputer).md` next to the existing note. Nothing on the vault
+is ever overwritten, and nothing can be read back through the drop.
+
+Reading is a separate, read-only line: the screen app's "read" entry
+(reader.py, vaultread.py) browses, searches and reads the whole vault through
+`cardputer-read`, a forced command that can only list, read and search, with
+its own key ~/.ssh/cardputer-read. From the launcher's sandbox (which hides
+~/.ssh) it asks the cp0-vault-read helper socket. Nothing read is stored on
+the card: notes live in memory while they're on screen.
+
+Note types and their vault folders are in types.json; put your own copy in
+~/.config/cp0-notes/types.json.
+
+The screen app keeps unfinished notes as drafts in the outbox's .drafts/
+folder (dot-folders are never shipped), one per note type.
+"""
+import argparse
+import base64
+import datetime as dt
+import fcntl
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+DEFAULT_OUTBOX = os.path.expanduser("~/notes-outbox")
+OUTBOX = os.path.expanduser(os.environ.get("CP0_NOTES_OUTBOX", DEFAULT_OUTBOX))
+SYNC_PATH_UNIT = os.path.expanduser("~/.config/systemd/user/cp0-notes-sync.path")
+HERE = os.path.dirname(os.path.realpath(__file__))
+TYPES_PATHS = [
+    os.path.expanduser("~/.config/cp0-notes/types.json"),
+    os.path.join(HERE, "types.json"),
+    os.path.expanduser("~/.local/share/cp0-notes/types.json"),
+]
+STATE_DIR = os.path.expanduser("~/.local/state/cp0-notes")
+STATE = os.path.join(STATE_DIR, "sync.json")
+SENT_LOG = os.path.join(STATE_DIR, "sent.log")      # timestamps and counts only
+BAD_FILENAME_CHARS = re.compile(r'[\\/:*?"<>|#^\[\]]')
+SKIP_SUFFIXES = (".tmp", ".part", "~", ".swp")
+BATCH_BYTES = 6 << 20          # raw bytes per ssh call (the drop takes 16 MB of JSON)
+
+
+def setting(name, default=""):
+    """A cp0 setting (env CP0_NAME, ~/.config/cp0/settings, settings.d/); see cp0conf."""
+    try:
+        import cp0conf
+    except ImportError:                     # SDK not installed: env only
+        return os.environ.get("CP0_" + name) or default
+    return cp0conf.setting(name, default)
+
+# ---------------------------------------------------------------- config
+
+def load_config():
+    for path in TYPES_PATHS:
+        if os.path.exists(path):
+            with open(path) as f:
+                return json.load(f)
+    sys.exit("cp0-notes: no types.json found")
+
+
+def find_type(cfg, name_or_key):
+    for t in cfg["types"]:
+        if name_or_key in (t["name"], t["key"]):
+            return t
+    return None
+
+
+# ---------------------------------------------------------------- writing
+
+def stamp(now):
+    return now.strftime("%Y-%m-%dT%H:%M")
+
+
+def frontmatter(now, extra, append=False):
+    lines = ["---", f"created: {stamp(now)}", f"updated: {stamp(now)}", "origin: cardputer"]
+    lines += [f"{k}: {v}" for k, v in extra.items() if k not in ("created", "updated", "origin", "outbox")]
+    if append:
+        lines.append("outbox: append")
+    lines.append("---")
+    return "\n".join(lines) + "\n"
+
+
+def clean_title(title):
+    title = BAD_FILENAME_CHARS.sub("", title).strip().strip(".")
+    return re.sub(r"\s+", " ", title)
+
+
+def unique_path(path):
+    """Clashes inside the outbox get Obsidian's convention: 'name 2.md'. Clashes
+    with notes already in the vault are the vault's job ('name (cardputer).md')."""
+    if not os.path.exists(path):
+        return path
+    base, ext = os.path.splitext(path)
+    n = 2
+    while os.path.exists(f"{base} {n}{ext}"):
+        n += 1
+    return f"{base} {n}{ext}"
+
+
+def bump_updated(text, now):
+    if text.startswith("---\n"):
+        end = text.find("\n---", 4)
+        if end != -1:
+            head, rest = text[:end], text[end:]
+            if re.search(r"^updated:", head, re.M):
+                head = re.sub(r"^updated:.*$", f"updated: {stamp(now)}", head, count=1, flags=re.M)
+            else:
+                head += f"\nupdated: {stamp(now)}"
+            return head + rest
+    return text
+
+
+class outbox_lock:
+    """Held while writing into the outbox and while sync moves files out of it."""
+
+    def __enter__(self):
+        os.makedirs(OUTBOX, exist_ok=True)
+        self.f = open(os.path.join(OUTBOX, ".lock"), "w")
+        fcntl.flock(self.f, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *a):
+        fcntl.flock(self.f, fcntl.LOCK_UN)
+        self.f.close()
+
+
+def _write(path, text):
+    tmp = path + ".tmp"
+    with open(tmp, "w") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+def log_target(ntype, now=None):
+    now = now or dt.datetime.now()
+    name = ntype["file"].format(date=now.strftime("%Y-%m-%d"), title="")
+    return os.path.join(ntype["folder"], name)
+
+
+def write_note(cfg, ntype, label, body, now=None):
+    """Write one note into the outbox; returns its vault-relative path."""
+    now = now or dt.datetime.now()
+    body = body.strip("\n")
+    extra = cfg.get("extra_properties") or {}
+    with outbox_lock():
+        folder = os.path.join(OUTBOX, ntype["folder"])
+        os.makedirs(folder, exist_ok=True)
+        if ntype["mode"] == "new":
+            title = clean_title(label) or now.strftime("%Y-%m-%d %H%M")
+            path = unique_path(os.path.join(folder, ntype["file"].format(title=title, date=now.strftime("%Y-%m-%d"))))
+            _write(path, frontmatter(now, extra) + body + "\n")
+        elif ntype["mode"] == "append-section":
+            heading = label.strip() or now.strftime("%H:%M")
+            path = os.path.join(OUTBOX, log_target(ntype, now))
+            section = f"# {heading}\n{body}\n" if body else f"# {heading}\n"
+            if os.path.exists(path):           # entries not shipped yet: add to them
+                with open(path) as f:
+                    text = f.read()
+                text = bump_updated(text, now).rstrip("\n") + "\n\n" + section
+            else:                              # only the new entries; the vault appends them
+                text = frontmatter(now, extra, append=True) + section
+            _write(path, text)
+        else:
+            raise ValueError(f"unknown mode {ntype['mode']}")
+    return os.path.relpath(path, OUTBOX)
+
+
+def kick_sync():
+    """Ask for a sync now, without waiting for it. Two ways, so it works from the
+    launcher's sandbox too, which has no line to systemd: write the outbox's
+    .sync-now (cp0-notes-sync.path starts the service), and ask systemctl.
+    False if neither can have worked."""
+    asked = False
+    if OUTBOX == DEFAULT_OUTBOX and os.path.exists(SYNC_PATH_UNIT):
+        try:
+            os.makedirs(OUTBOX, exist_ok=True)
+            with open(os.path.join(OUTBOX, ".sync-now"), "w") as f:
+                f.write(time.strftime("%Y-%m-%dT%H:%M:%S\n"))
+            asked = True
+        except OSError:
+            pass
+    run = "/run/user/%d" % os.getuid()
+    env = dict(os.environ)
+    env.setdefault("XDG_RUNTIME_DIR", run)
+    env.setdefault("DBUS_SESSION_BUS_ADDRESS", "unix:path=%s/bus" % run)
+    try:
+        r = subprocess.run(["systemctl", "--user", "start", "--no-block", "cp0-notes-sync.service"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env, timeout=10)
+        asked = asked or r.returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return asked
+
+
+# ---------------------------------------------------------------- outbox
+
+def _walk(root):
+    """Vault-relative paths of the files under root (dot-files/-dirs and partial files skipped)."""
+    out = []
+    for d, dirs, files in os.walk(root):
+        dirs[:] = sorted(x for x in dirs if not x.startswith("."))
+        for f in sorted(files):
+            if f.startswith(".") or f.endswith(SKIP_SUFFIXES):
+                continue
+            p = os.path.join(d, f)
+            if os.path.isfile(p) and not os.path.islink(p):
+                out.append(os.path.relpath(p, root))
+    return out
+
+
+def sending_dir():
+    return os.path.join(OUTBOX, ".sending")
+
+
+def pending():
+    """(files waiting in the outbox, files in batches being sent, files the vault refused)."""
+    waiting = len(_walk(OUTBOX)) if os.path.isdir(OUTBOX) else 0
+    sending = sum(len(_walk(os.path.join(sending_dir(), b)))
+                  for b in (os.listdir(sending_dir()) if os.path.isdir(sending_dir()) else []))
+    rej = os.path.join(OUTBOX, ".rejected")
+    rejected = len(_walk(rej)) if os.path.isdir(rej) else 0
+    return waiting, sending, rejected
+
+
+def _prune_empty(root, stop):
+    """Remove empty folders from root up to (not including) stop."""
+    for d, dirs, files in os.walk(root, topdown=False):
+        if d != stop and not os.listdir(d):
+            try:
+                os.rmdir(d)
+            except OSError:
+                pass
+
+
+def stage():
+    """Move everything waiting in the outbox into a new batch under .sending/."""
+    with outbox_lock():
+        files = _walk(OUTBOX)
+        if not files:
+            return None
+        batch = time.strftime("%Y%m%dT%H%M%S") + "-" + secrets.token_hex(3)
+        bdir = os.path.join(sending_dir(), batch)
+        for rel in files:
+            dst = os.path.join(bdir, rel)
+            os.makedirs(os.path.dirname(dst), exist_ok=True)
+            os.rename(os.path.join(OUTBOX, rel), dst)
+        _prune_empty(OUTBOX, OUTBOX)
+        return batch
+
+
+def _drop_call(cmd, payload=b"", timeout=180):
+    host = setting("NOTES_DROP_HOST")
+    if not host:
+        return None, "no sync host (set NOTES_DROP_HOST)"
+    key = os.path.expanduser(setting("NOTES_DROP_KEY", "~/.ssh/cp0_notes_drop"))
+    if not os.path.exists(key):
+        return None, "no drop key (%s)" % key.replace(HOME, "~", 1)
+    args = ["ssh", "-i", key, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=10", "-o", "ServerAliveInterval=15", "-o", "ServerAliveCountMax=4",
+            "-o", "StrictHostKeyChecking=accept-new", "-T", host, cmd]
+    try:
+        r = subprocess.run(args, input=payload, capture_output=True, timeout=timeout)
+    except subprocess.TimeoutExpired:
+        return None, "timed out"
+    if r.returncode == 255:
+        return None, "offline"
+    if r.returncode != 0:
+        return None, (r.stderr.decode(errors="replace").strip().splitlines() or ["drop error"])[-1][:100]
+    return r.stdout.decode(errors="replace"), ""
+
+
+def send_batch(batch):
+    """Ship one staged batch, a few MB per ssh call. Returns (sent, rejected, error).
+    A file leaves the device only once the drop has acknowledged it; one it refuses
+    moves to .rejected/ (kept, never lost)."""
+    bdir = os.path.join(sending_dir(), batch)
+    chunks, cur, size = [], [], 0
+    for rel in _walk(bdir):
+        n = os.path.getsize(os.path.join(bdir, rel))
+        if cur and size + n > BATCH_BYTES:
+            chunks.append(cur)
+            cur, size = [], 0
+        cur.append(rel)
+        size += n
+    if cur:
+        chunks.append(cur)
+    sent = rejected = 0
+    for chunk in chunks:
+        items = []
+        for rel in chunk:
+            with open(os.path.join(bdir, rel), "rb") as f:
+                items.append({"id": "cp0/%s/%s" % (batch, rel), "path": rel,
+                              "data": base64.b64encode(f.read()).decode()})
+        out, err = _drop_call("put", json.dumps({"items": items}).encode())
+        if out is None:
+            return sent, rejected, err
+        try:
+            reply = json.loads(out)
+        except ValueError:
+            return sent, rejected, "bad reply from the drop"
+        if not isinstance(reply, dict):
+            return sent, rejected, "bad reply from the drop"
+        ok, bad = set(reply.get("ok") or []), reply.get("rejected") or {}
+        unacked = 0
+        for it in items:
+            src = os.path.join(bdir, it["path"])
+            if it["id"] in ok:
+                os.remove(src)
+                sent += 1
+            elif it["id"] in bad:
+                dst = unique_path(os.path.join(OUTBOX, ".rejected", it["path"]))
+                os.makedirs(os.path.dirname(dst), exist_ok=True)
+                os.rename(src, dst)
+                rejected += 1
+            else:                             # no answer for it: stays staged, sync failed
+                unacked += 1
+        if unacked:
+            return sent, rejected, "the drop didn't confirm %d item(s); kept for the next sync" % unacked
+    _prune_empty(bdir, sending_dir())
+    if os.path.isdir(bdir) and not _walk(bdir):
+        shutil.rmtree(bdir, ignore_errors=True)
+    return sent, rejected, ""
+
+
+def write_state(result, message=""):
+    os.makedirs(STATE_DIR, exist_ok=True)
+    try:
+        with open(STATE) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        st = {}
+    now = time.strftime("%Y-%m-%dT%H:%M:%S")
+    st.update({"result": result, "message": message, "last_attempt": now})
+    if result == "ok":
+        st["last_ok"] = now
+    with open(STATE + ".tmp", "w") as f:
+        json.dump(st, f)
+    os.replace(STATE + ".tmp", STATE)
+
+
+EX_TEMPFAIL = 75                              # offline: try again later (see the .service)
+
+
+def sync(quiet=False):
+    """Ship the outbox. Safe to run any time; only one runs at once. Exit status:
+    0 sent (or nothing to send, or another sync is running), 75 offline,
+    1 any other failure (server error, unconfirmed items)."""
+    os.makedirs(STATE_DIR, exist_ok=True)
+    lock = open(os.path.join(STATE_DIR, "lock"), "w")
+    try:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        return 0                              # another sync is running
+    stage()
+    batches = sorted(os.listdir(sending_dir())) if os.path.isdir(sending_dir()) else []
+    total_sent = total_rej = 0
+    err = ""
+    for b in batches:
+        if not os.path.isdir(os.path.join(sending_dir(), b)):
+            continue
+        s, r, err = send_batch(b)
+        total_sent += s
+        total_rej += r
+        if err:
+            break
+    if not batches:
+        out, err = _drop_call("ping", timeout=30)
+        err = err if out is None else ""
+    if total_sent or total_rej:
+        with open(SENT_LOG, "a") as f:
+            f.write("%s sent=%d rejected=%d\n" % (time.strftime("%Y-%m-%dT%H:%M:%S"), total_sent, total_rej))
+    if err:
+        write_state("offline" if err in ("offline", "timed out") else "error", err)
+    else:
+        write_state("ok", "sent %d" % total_sent if total_sent else "")
+    if not quiet:
+        print("sync: %s%s" % ("ok" if not err else err,
+                              (" · sent %d" % total_sent) if total_sent else "") +
+              ((" · refused %d (kept in %s/.rejected)" % (total_rej, OUTBOX.replace(HOME, "~", 1)))
+               if total_rej else ""))
+    if not err:
+        return 0
+    return EX_TEMPFAIL if err in ("offline", "timed out") else 1
+
+
+# ---------------------------------------------------------------- status
+
+def status():
+    st = {}
+    try:
+        with open(STATE) as f:
+            st = json.load(f)
+    except (OSError, ValueError):
+        pass
+    waiting, sending, rejected = pending()
+    n = waiting + sending
+    result = st.get("result", "never")
+    when = st.get("last_ok", "")[11:16] or "never"
+    word = {"ok": "online", "offline": "offline", "error": "send error",
+            "never": "not synced yet"}.get(result, result)
+    line = f"{word} · {n} waiting · last sync {when}"
+    if rejected:
+        line += f" · {rejected} refused"
+    return {"line": line, "pending": n, "rejected": rejected, **st}
+
+
+# ================================================================ screen
+
+def interactive(cfg):
+    """The launcher's screen app (ui.py, the cp0 toolkit)."""
+    sys.path.insert(0, HERE)
+    import ui
+    ui.run(cfg, sys.modules[__name__])
+
+
+# ---------------------------------------------------------------- selftest
+
+def _selftest():
+    """Checks the outbox logic against a fake drop. Needs no terminal and no network."""
+    import tempfile
+    global OUTBOX, STATE_DIR, STATE, SENT_LOG, _drop_call
+    cfg = {
+        "extra_properties": {"author": "me"},
+        "types": [
+            {"key": "i", "name": "idea", "mode": "new", "folder": "Ideas",
+             "file": "{title}.md", "prompt": "title"},
+            {"key": "l", "name": "log", "mode": "append-section", "folder": "Logs",
+             "file": "{date}.md", "prompt": "heading"},
+        ],
+    }
+    saved = (OUTBOX, STATE_DIR, STATE, SENT_LOG, _drop_call)
+    now = dt.datetime(2026, 1, 2, 9, 30)
+    got, online = [], [False]
+
+    def fake_drop(cmd, payload=b"", timeout=0):
+        if not online[0]:
+            return None, "offline"
+        if cmd == "ping":
+            return "ok\n", ""
+        items = json.loads(payload)["items"]
+        got.extend(items)
+        return json.dumps({"ok": [i["id"] for i in items if not i["path"].endswith(".bad")],
+                           "rejected": {i["id"]: "nope" for i in items if i["path"].endswith(".bad")}}), ""
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            OUTBOX = os.path.join(d, "outbox")
+            STATE_DIR = os.path.join(d, "state")
+            STATE, SENT_LOG = os.path.join(STATE_DIR, "sync.json"), os.path.join(STATE_DIR, "sent.log")
+            _drop_call = fake_drop
+            rel = write_note(cfg, cfg["types"][0], "A Test / Idea", "line one\nline two", now)
+            assert rel == "Ideas/A Test Idea.md", rel                  # bad characters removed
+            text = open(os.path.join(OUTBOX, rel)).read()
+            assert "origin: cardputer" in text and "author: me" in text and "outbox:" not in text, text
+            assert write_note(cfg, cfg["types"][0], "A Test / Idea", "again", now).endswith("Idea 2.md")
+            r3 = write_note(cfg, cfg["types"][1], "morning", "woke up", now)
+            r4 = write_note(cfg, cfg["types"][1], "evening", "slept", now.replace(hour=21))
+            assert r3 == r4 == "Logs/2026-01-02.md", (r3, r4)
+            log = open(os.path.join(OUTBOX, r3)).read()
+            assert "outbox: append" in log and "# morning" in log and "# evening" in log, log
+            assert "updated: 2026-01-02T21:30" in log, log
+            with open(os.path.join(OUTBOX, "Ideas", "x.bad"), "w") as f:   # the drop refuses this
+                f.write("x")
+            with open(os.path.join(OUTBOX, "Ideas", "half.md.tmp"), "w") as f:  # mid-write: skipped
+                f.write("x")
+            # offline: everything is kept (staged), nothing lost
+            assert sync(quiet=True) == EX_TEMPFAIL
+            assert status()["pending"] == 4 and json.load(open(STATE))["result"] == "offline"
+            # a log entry written while a batch is pending starts a fresh append chunk
+            write_note(cfg, cfg["types"][1], "night", "late", now.replace(hour=23))
+            assert status()["pending"] == 5
+            online[0] = True
+            # a reply that skips an item: that item stays staged and the sync fails
+            drop_ok = fake_drop
+            _drop_call = lambda cmd, payload=b"", timeout=0: (
+                (json.dumps({"ok": [], "rejected": {}}), "") if cmd == "put" else drop_ok(cmd, payload, timeout))
+            assert sync(quiet=True) == 1 and json.load(open(STATE))["result"] == "error"
+            assert status()["pending"] == 5
+            _drop_call = drop_ok
+            assert sync(quiet=True) == 0
+            st = status()
+            assert st["pending"] == 0 and st["rejected"] == 1, st
+            assert sorted(i["path"] for i in got) == sorted(
+                ["Ideas/A Test Idea.md", "Ideas/A Test Idea 2.md", "Logs/2026-01-02.md",
+                 "Logs/2026-01-02.md", "Ideas/x.bad"]), [i["path"] for i in got]
+            assert len({i["id"] for i in got}) == len(got)              # ids are unique per item
+            assert os.path.exists(os.path.join(OUTBOX, "Ideas", "half.md.tmp"))
+            assert os.path.exists(os.path.join(OUTBOX, ".rejected", "Ideas", "x.bad"))
+            assert not os.listdir(sending_dir()), os.listdir(sending_dir())
+    finally:
+        OUTBOX, STATE_DIR, STATE, SENT_LOG, _drop_call = saved
+    assert bump_updated("---\ncreated: x\nupdated: a\n---\nbody", now).count("updated:") == 1
+    print("cp0-notes selftest: OK")
+
+
+# ---------------------------------------------------------------- cli
+
+def main():
+    p = argparse.ArgumentParser(prog="cp0-notes")
+    sub = p.add_subparsers(dest="cmd")
+    n = sub.add_parser("new")
+    n.add_argument("type")
+    n.add_argument("--title", "--heading", dest="label", default="")
+    n.add_argument("--body", help="note body (default: stdin)")
+    n.add_argument("--no-sync", action="store_true")
+    sub.add_parser("status")
+    sub.add_parser("sync")
+    sub.add_parser("outbox", help="print the outbox path (other apps drop files there)")
+    sub.add_parser("selftest")
+    a = p.parse_args()
+
+    if a.cmd == "selftest":
+        return _selftest()
+    if a.cmd == "sync":
+        return sync()
+    if a.cmd == "outbox":
+        print(OUTBOX)
+        return
+    if a.cmd == "status":
+        print(status()["line"])
+        return
+
+    cfg = load_config()
+    if a.cmd is None:
+        return interactive(cfg)
+    if a.cmd == "new":
+        ntype = find_type(cfg, a.type)
+        if not ntype:
+            sys.exit(f"unknown type {a.type}; known: {', '.join(t['name'] for t in cfg['types'])}")
+        body = a.body if a.body is not None else sys.stdin.read()
+        print(write_note(cfg, ntype, a.label, body))
+        if not a.no_sync:
+            kick_sync()
+
+
+if __name__ == "__main__":
+    sys.exit(main())

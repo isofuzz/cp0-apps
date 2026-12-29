@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-lanwatch: headless JSON CLI for the lanwatch app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/lanwatch/cp0-lanwatch ~/.local/bin/cp0-lanwatch
+exec python3 "$HOME/apps/lanwatch/cli.py" "$@"

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# JSON CLI for the alerts app. Install: ln -sf ~/apps/alerts/cp0-alerts ~/.local/bin/cp0-alerts
+exec python3 "$HOME/apps/alerts/cli.py" "$@"

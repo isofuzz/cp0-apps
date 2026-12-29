@@ -1,0 +1,5 @@
+# uhf: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.UHF_PORT]
+about = "Serial port of the UHF RFID reader; unset finds a USB reader, else uses the cap's UART"
+example = "/dev/ttyUSB0"

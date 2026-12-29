@@ -1,0 +1,6 @@
+name=news
+label=news
+kind=python
+folder=homelab
+terminal=false
+background=true

@@ -1,0 +1,45 @@
+# arduino: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+# Build hosts normally come from [[builder]] in ~/.config/cp0/agent-providers.toml.
+
+[settings.FLASHER_BUILDERS]
+about = "Build servers as a comma list of name=url, tried in order; replaces the providers file's [[builder]] list"
+default = "local=http://localhost:8095"
+example = "gpu-box=http://192.168.1.20:8095,server=http://192.168.1.10:8095"
+
+[settings.FLASHER_BUILD_TOKEN]
+about = "Name of the secret that holds the build servers' access token"
+example = "flasher-build"
+
+[settings.firmware_remote]
+about = "Git remote base where firmware projects are pushed; also read from env CP0_FIRMWARE_REMOTE"
+example = "ssh://git@git.example.com:2222/you/"
+
+[settings.firmware_ssh_key]
+about = "SSH key used to push firmware projects; also read from env CP0_FIRMWARE_SSH_KEY"
+example = "~/.ssh/firmware_deploy"
+
+[settings.FLASHER_MODELS]
+about = "Comma list of provider/model names for the firmware agent, first is the default; falls back to AGENT_MODELS"
+example = "local/qwen3-coder"
+
+[settings.FIRMWARE_DIR]
+about = "Folder that holds your firmware projects (environment only, CP0_FIRMWARE_DIR)"
+default = "~/firmware"
+
+[settings.ESPTOOL]
+about = "esptool command used to flash ESP32 boards (environment only, CP0_ESPTOOL)"
+default = "esptool"
+example = "esptool.py"
+
+[settings.FLASH_BAUD]
+about = "Serial speed for flashing (environment only, CP0_FLASH_BAUD)"
+default = "460800"
+example = "115200"
+
+[settings.FW_MAX_TRIES]
+about = "Build attempts the firmware agent makes before giving up (environment only, CP0_FW_MAX_TRIES)"
+default = "5"
+
+[settings.FLASHER_AVR_PARAMS]
+about = "avrdude settings for an AVR board the arduino app doesn't know: part,programmer,baud[,touch]"
+example = "atmega328p,arduino,115200"

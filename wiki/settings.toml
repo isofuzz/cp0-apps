@@ -1,0 +1,5 @@
+# wiki: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.WIKI_DIRS]
+about = "Folders searched for Kiwix .zim files, colon-separated (environment only, CP0_WIKI_DIRS)"
+default = "~/kiwix:/data/kiwix"

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# cp0-diskwriter: headless CLI for the diskwriter app (catalog + writer, JSON out).
+exec python3 "$(dirname "$(readlink -f "$0")")/cli.py" "$@"

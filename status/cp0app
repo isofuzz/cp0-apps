@@ -1,0 +1,5 @@
+name=status
+label=status
+kind=python
+folder=system
+terminal=false

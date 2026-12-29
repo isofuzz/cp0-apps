@@ -1,0 +1,11 @@
+[Unit]
+Description=Ship the notes outbox when asked (the notes app writes .sync-now)
+
+# The launcher runs the notes app in a sandbox with no line to systemd, so it
+# asks for a sync by writing this file instead of calling systemctl.
+[Path]
+PathChanged=%h/notes-outbox/.sync-now
+Unit=cp0-notes-sync.service
+
+[Install]
+WantedBy=default.target

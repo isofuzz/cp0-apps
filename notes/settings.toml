@@ -1,0 +1,26 @@
+# notes: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.NOTES_DROP_HOST]
+about = "user@host of the server your new notes are synced to; unset means notes stay in the outbox"
+example = "notes@192.168.1.10"
+
+[settings.NOTES_DROP_KEY]
+about = "SSH key used to send notes to that server"
+default = "~/.ssh/cp0_notes_drop"
+
+[settings.NOTES_READ_HOST]
+about = "user@host of the server notes are read from; unset means no remote notes"
+example = "notes@192.168.1.10"
+
+[settings.NOTES_READ_KEY]
+about = "SSH key used to read notes from that server"
+default = "~/.ssh/cardputer-read"
+
+[settings.NOTES_READ_APPS]
+about = "Comma list of apps allowed to read your notes through the reader"
+default = "notes"
+example = "notes,agents"
+
+[settings.NOTES_OUTBOX]
+about = "Folder where new notes wait until they are synced (environment only, CP0_NOTES_OUTBOX)"
+default = "~/notes-outbox"

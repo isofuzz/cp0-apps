@@ -1,0 +1,9 @@
+{
+  "_doc": "Note types for cp0-notes. Copy to ~/.config/cp0-notes/types.json to change them. key: menu key. folder: the vault folder the note lands in. file: may use {title} and {date}. prompt: title, heading or none. mode: new (one file per note; a clash in the vault becomes 'name (cardputer).md') or append-section (one file per day with '# heading' sections, appended to that day's note in the vault; its folder must be merge=union in the vault's .gitattributes, else the entries land as a clash copy).",
+  "types": [
+    {"key": "i", "name": "idea",  "folder": "Ideas",           "file": "{title}.md", "prompt": "title",   "mode": "new"},
+    {"key": "d", "name": "dream", "folder": "Dreams",          "file": "{title}.md", "prompt": "title",   "mode": "new"},
+    {"key": "l", "name": "log",   "folder": "Log",             "file": "{date}.md",  "prompt": "heading", "mode": "append-section"}
+  ],
+  "extra_properties": {}
+}

@@ -1,0 +1,6 @@
+# apwatch: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.APWATCH_IFACE]
+about = "Wi-Fi interface to watch with, or auto to find the USB adapter"
+default = "auto"
+example = "wlan1"

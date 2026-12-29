@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-geiger: headless JSON CLI for the geiger app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/geiger/cp0-geiger ~/.local/bin/cp0-geiger
+exec python3 "$HOME/apps/geiger/cli.py" "$@"

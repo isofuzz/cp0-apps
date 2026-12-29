@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-badusb: headless JSON CLI for the badusb app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/badusb/cp0-badusb ~/.local/bin/cp0-badusb
+exec python3 "$HOME/apps/badusb/cli.py" "$@"

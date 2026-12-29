@@ -1,0 +1,5 @@
+name=diskwriter
+label=diskwriter
+kind=python
+folder=hardware
+terminal=false

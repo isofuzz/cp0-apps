@@ -1,0 +1,491 @@
+#!/usr/bin/env python3
+"""cp0-app: make, test and install CardputerZero apps (in ~/apps/<name>, plus APPS_EXTRA folders).
+
+  cp0-app new NAME [--kind python|c|terminal] [--folder F] [--label "Label"]
+  cp0-app test NAME [KEY ...]      headless run with scripted keys, prints drawn text
+  cp0-app install NAME [--folder F] [-m "what changed"]
+                                   build if needed, put it on the home screen, commit + push
+  cp0-app remove NAME [--delete]   take it off the home screen (--delete: remove files)
+  cp0-app list                     your apps and whether they're installed
+  cp0-app folders                  home screen folders an app can go in
+  cp0-app log NAME                 recent stderr output of the app (from the launcher log)
+  cp0-app shot [OUT.png]           save what's on the screen right now
+  cp0-app settings [NAME]          what an app can be configured with, and what's set
+  cp0-app set KEY VALUE            save a setting (in ~/.config/cp0/settings)
+  cp0-app unset KEY                remove it again
+  cp0-app promote NAME             move a private app (APPS_EXTRA) into ~/apps, after a leak scan
+
+KEY tokens for test: a letter/digit, enter del tab esc space up down left right
+play prev next home end f1..f12, S-x (shift), text:hello_world, wait:SECONDS.
+"""
+import argparse
+import os
+import re
+import shutil
+import subprocess
+import sys
+
+try:
+    import cp0conf
+except ImportError:
+    sys.path.insert(0, os.path.join(os.path.dirname(os.path.realpath(__file__)), "..", "python"))
+    import cp0conf
+
+HOME = os.path.expanduser("~")
+APPS = os.path.join(HOME, "apps")
+TEMPLATES = os.path.join(HOME, ".local/share/cp0/templates")
+SDK_C = os.path.join(HOME, ".local/share/cp0/c")
+FOLDER_MAP = os.path.join(HOME, ".config/cp0/folders")
+GH0ST_CONFIG = os.path.join(HOME, ".config/cardputerzero/config.json")
+# The default home folders (system/home-layout.sh). A folder may be a path:
+# "radio/wifi" is wifi inside radio. Folders can be renamed on the device, so
+# any name is allowed; these are the suggestions.
+FOLDERS = {
+    "homelab": "things on your home server: services, house, media",
+    "camera": "makes a picture: camera, microscope",
+    "hardware": "what you plug in or wire up: bench tools, USB, plug-in sensors",
+    "learn": "reference and study: wiki, exam trainers",
+    "net": "LAN and internet recon",
+    "radio": "radio apps that fit no single radio",
+    "radio/bluetooth": "Bluetooth and BLE",
+    "radio/lora": "LoRa and mesh",
+    "radio/nfc": "NFC and UHF RFID tags",
+    "radio/ir": "infrared: remote, IR chat",
+    "radio/nrf": "Nordic 2.4 GHz: nRF24, nRF52840",
+    "radio/sdr": "software-defined radio",
+    "radio/sub-ghz": "CC1101 sub-GHz",
+    "radio/wifi": "Wi-Fi",
+    "sounds": "instruments, recorders, players",
+    "system": "the device itself: settings, status, updates",
+    "tools": "things you use for a job (default)",
+}
+DESKTOP_DIR = "/usr/share/APPLaunch/applications"
+SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,30}$")
+
+
+def die(msg):
+    print("cp0-app: " + msg, file=sys.stderr)
+    sys.exit(1)
+
+
+def app_roots():
+    """~/apps first, then any folders in the APPS_EXTRA setting (colon-separated),
+    e.g. your private site repo's apps that don't belong in the public catalog."""
+    extra = [os.path.expanduser(p) for p in _setting("APPS_EXTRA").split(":") if p.strip()]
+    return [APPS] + [p for p in extra if os.path.isdir(p)]
+
+
+def app_dir(name):
+    if not SLUG.match(name):
+        die("name must be lower-case letters, digits and '-' (max 31): %r" % name)
+    for root in app_roots():
+        d = os.path.join(root, name)
+        if os.path.exists(os.path.join(d, "cp0app")):
+            return d
+    return os.path.join(new_root(), name)    # new apps start in APPS_NEW_ROOT (default ~/apps)
+
+
+def new_root():
+    """Where `cp0-app new` puts an app: APPS_NEW_ROOT, else ~/apps. A private profile
+    sets ~/site/apps, so apps start private and go public only with `promote`."""
+    return os.path.expanduser(_setting("APPS_NEW_ROOT") or APPS)
+
+
+def read_meta(d):
+    meta = {}
+    try:
+        for line in open(os.path.join(d, "cp0app")):
+            k, _, v = line.strip().partition("=")
+            if k:
+                meta[k.strip()] = v.strip()
+    except OSError:
+        die("%s is not a cp0 app (no cp0app file); create it with cp0-app new" % d)
+    return meta
+
+
+def write_meta(d, meta):
+    with open(os.path.join(d, "cp0app"), "w") as f:
+        for k, v in meta.items():
+            f.write("%s=%s\n" % (k, v))
+
+
+def gh0st_folder(name, folder):
+    """Gh0st reads the folder from config.json, not FOLDER_MAP. Only an app
+    with no folder yet gets one, so a move made on the device sticks."""
+    import json
+    ident = re.sub(r"[^A-Za-z0-9]", "_", "user-%s.desktop" % name)
+    try:
+        c = json.load(open(GH0ST_CONFIG))
+    except (OSError, ValueError):
+        return
+    app = c.setdefault("gh0st", {}).setdefault("app", {}).setdefault(ident, {})
+    if app.get("folder") or not folder:
+        return
+    app["folder"] = folder
+    tmp = GH0ST_CONFIG + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(c, f, indent=2)
+    os.replace(tmp, GH0ST_CONFIG)
+
+
+def check_folder(folder):
+    if folder not in FOLDERS:
+        print("cp0-app: note: %r is a new folder (defaults: %s)" % (folder, ", ".join(FOLDERS)))
+
+
+def set_folder(name, folder):
+    os.makedirs(os.path.dirname(FOLDER_MAP), exist_ok=True)
+    lines = []
+    try:
+        lines = [l for l in open(FOLDER_MAP) if l.split() and l.split()[0] != name]
+    except OSError:
+        pass
+    if folder:
+        lines.append("%s %s\n" % (name, folder))
+    tmp = FOLDER_MAP + ".tmp"
+    open(tmp, "w").writelines(lines)
+    os.replace(tmp, FOLDER_MAP)
+
+
+def key_of(label):
+    return re.sub(r"[^a-z0-9]", "", label.lower())
+
+
+def _setting(name, default=""):
+    """A cp0 setting: env CP0_NAME, ~/.config/cp0/settings, then settings.d/ (cp0conf)."""
+    return cp0conf.setting(name, default)
+
+
+def git_save(msg, name):
+    """Commit this app's folder in ~/apps and push to its git remote. Only
+    <name>/ is staged and committed, so another agent's unfinished app in
+    ~/apps never gets swept into this commit. Never fails the command.
+    Off unless APPS_GIT_SAVE=1: a stock clone of the public repo has nowhere to push."""
+    if _setting("APPS_GIT_SAVE") != "1":
+        return
+    root = os.path.dirname(app_dir(name))   # the repo the app lives in (~/apps or an APPS_EXTRA one)
+    if subprocess.run(["git", "-C", root, "rev-parse", "--git-dir"], capture_output=True).returncode:
+        return
+    subprocess.run(["git", "-C", root, "add", "-A", "--", name], capture_output=True)
+    r = subprocess.run(["git", "-C", root, "commit", "-qm", msg, "--", name],
+                       capture_output=True, text=True)
+    if r.returncode == 0:
+        p = subprocess.run(["timeout", "30", "git", "-C", root, "push", "-q"], capture_output=True, text=True)
+        print("saved to git" + ("" if p.returncode == 0 else ", push failed: will go up next time"))
+
+
+def cmd_new(a):
+    d = app_dir(a.name)
+    if os.path.exists(d):
+        die("%s already exists" % d)
+    folder = a.folder or "tools"
+    check_folder(folder)
+    src = os.path.join(TEMPLATES, a.kind)
+    if not os.path.isdir(src):
+        die("no template %s" % src)
+    shutil.copytree(src, d)
+    for root, _, files in os.walk(d):
+        for fn in files:
+            p = os.path.join(root, fn)
+            try:
+                s = open(p).read()
+            except UnicodeDecodeError:
+                continue
+            open(p, "w").write(s.replace("__NAME__", a.name).replace("__LABEL__", a.label or a.name))
+    if a.kind == "c":
+        for fn in ("cp0.h", "cp0_font.h"):
+            os.symlink(os.path.join(SDK_C, fn), os.path.join(d, fn))
+    os.chmod(os.path.join(d, "run"), 0o755)
+    write_meta(d, {"name": a.name, "label": a.label or a.name, "kind": a.kind, "folder": folder,
+                   "terminal": "true" if a.kind == "terminal" else "false"})
+    print("created %s (%s app, folder %s)" % (d, a.kind, folder))
+    print("files: " + ", ".join(sorted(f for f in os.listdir(d) if not f.startswith("."))))
+    print("next: edit it, then `cp0-app test %s`, then `cp0-app install %s`" % (a.name, a.name))
+
+
+def build(d, meta):
+    if meta.get("kind") == "c" or os.path.exists(os.path.join(d, "Makefile")):
+        r = subprocess.run(["make", "-C", d], capture_output=True, text=True)
+        sys.stdout.write(r.stdout[-3000:])
+        sys.stderr.write(r.stderr[-3000:])
+        if r.returncode != 0:
+            die("build failed")
+    for root, _, files in os.walk(d):
+        for fn in files:
+            if fn.endswith(".py"):
+                r = subprocess.run([sys.executable, "-m", "py_compile", os.path.join(root, fn)],
+                                   capture_output=True, text=True)
+                if r.returncode != 0:
+                    sys.stderr.write(r.stderr)
+                    die("syntax error in " + fn)
+
+
+def cmd_test(a):
+    d = app_dir(a.name)
+    meta = read_meta(d)
+    build(d, meta)
+    shot = "/tmp/cp0-%s.%s" % (a.name, "ppm" if meta.get("kind") == "c" else "png")
+    env = dict(os.environ, CP0_HEADLESS="1", CP0_KEYS=" ".join(a.keys or ["wait:1", "esc"]),
+               CP0_TIMEOUT=str(a.timeout), CP0_SHOT=shot, PYTHONUNBUFFERED="1")
+    if meta.get("terminal") == "true":
+        print("terminal app: running with stdin from --input")
+        r = subprocess.run([os.path.join(d, "run")], input=a.input.replace("\\n", "\n"), text=True,
+                           env=env, cwd=d, timeout=a.timeout + 5)
+        sys.exit(r.returncode)
+    try:
+        r = subprocess.run([os.path.join(d, "run")], env=env, cwd=d, timeout=a.timeout + 10)
+    except subprocess.TimeoutExpired:
+        die("app did not exit (does it check app.running / cp0_running()?)")
+    if os.path.exists(shot) and shot.endswith(".ppm"):
+        try:
+            from PIL import Image
+            Image.open(shot).save(shot[:-4] + ".png")
+            print("cp0: png at " + shot[:-4] + ".png")
+        except Exception:  # noqa: BLE001
+            pass
+    print("exit code", r.returncode)
+    sys.exit(r.returncode)
+
+
+def cmd_install(a):
+    d = app_dir(a.name)
+    meta = read_meta(d)
+    if a.folder:
+        check_folder(a.folder)
+        meta["folder"] = a.folder
+        write_meta(d, meta)
+    build(d, meta)
+    r = subprocess.run(["sudo", "-n", "/usr/local/sbin/cp0-app-register", "add", a.name])
+    if r.returncode != 0:
+        die("register failed")
+    set_folder(key_of(meta.get("label", a.name)), meta.get("folder", "tools"))
+    gh0st_folder(a.name, meta.get("folder", "tools"))
+    print("installed: '%s' is in %s/ on the home screen" % (meta.get("label", a.name), meta.get("folder", "tools")))
+    git_save(a.message or "%s: install" % a.name, a.name)
+
+
+def cmd_remove(a):
+    d = app_dir(a.name)
+    meta = read_meta(d) if os.path.exists(d) else {"label": a.name}
+    r = subprocess.run(["sudo", "-n", "/usr/local/sbin/cp0-app-register", "remove", a.name])
+    if r.returncode != 0 and os.path.exists(os.path.join(DESKTOP_DIR, "user-%s.desktop" % a.name)):
+        die("couldn't take %s off the home screen (register helper failed); nothing deleted" % a.name)
+    set_folder(key_of(meta.get("label", a.name)), None)
+    if a.delete and os.path.isdir(d):
+        shutil.rmtree(d)
+        print("deleted", d)
+    print("removed", a.name)
+    git_save("%s: %s" % (a.name, "delete" if a.delete else "remove from home screen"), a.name)
+
+
+def cmd_list(a):
+    seen = set()
+    for root in app_roots():
+        if not os.path.isdir(root):
+            continue
+        tag = "" if root == APPS else "  (%s)" % root.replace(HOME, "~", 1)
+        for n in sorted(os.listdir(root)):
+            d = os.path.join(root, n)
+            if n in seen or not os.path.exists(os.path.join(d, "cp0app")):
+                continue
+            seen.add(n)
+            m = read_meta(d)
+            inst = os.path.exists(os.path.join(DESKTOP_DIR, "user-%s.desktop" % n))
+            print("%-16s %-8s %-8s %s%s" % (n, m.get("kind", "?"), m.get("folder", "?"),
+                                            "installed" if inst else "-", tag))
+    if not seen:
+        print("no apps yet")
+
+
+def cmd_folders(a):
+    for k, v in FOLDERS.items():
+        print("%-16s %s" % (k, v))
+
+
+def cmd_log(a):
+    r = subprocess.run(["journalctl", "--user", "-u", "APPLaunch", "-n", "400", "--no-pager", "-o", "cat"],
+                       capture_output=True, text=True)
+    lines = [l for l in r.stdout.splitlines() if a.name in l or "apps/%s" % a.name in l]
+    print("\n".join(lines[-40:]) or "(nothing logged)")
+
+
+def cmd_shot(a):
+    import numpy as np
+    from PIL import Image
+    raw = open("/dev/fb_lcd", "rb").read(320 * 170 * 2)
+    px = np.frombuffer(raw, dtype="<u2").reshape(170, 320)
+    rgb = np.dstack([(px >> 11) << 3, ((px >> 5) & 63) << 2, (px & 31) << 3]).astype(np.uint8)
+    out = a.out or "/tmp/cp0-screen.png"
+    Image.fromarray(rgb).save(out)
+    print(out)
+
+
+# ---------------------------------------------------------------- settings
+KEY_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def load_schema(path):
+    """An app's settings.toml as {"settings": {...}, "secrets": {...}}; empty if none."""
+    try:
+        import tomllib
+        with open(path, "rb") as f:
+            d = tomllib.load(f)
+    except FileNotFoundError:
+        return {"settings": {}, "secrets": {}}
+    except Exception as e:  # noqa: BLE001  (bad TOML, or Python < 3.11)
+        print("cp0-app: can't read %s: %s" % (path, e), file=sys.stderr)
+        return {"settings": {}, "secrets": {}}
+    return {"settings": d.get("settings", {}), "secrets": d.get("secrets", {})}
+
+
+def sdk_schema():
+    """Shared keys (LOCATION, UNITS, APPS_*...) from the SDK's settings.toml."""
+    here = os.path.dirname(os.path.realpath(__file__))
+    for p in (os.path.join(HOME, ".local/share/cp0/settings.toml"), os.path.join(APPS, "sdk/settings.toml"),
+              os.path.join(here, "..", "settings.toml")):
+        if os.path.exists(p):
+            return load_schema(p)
+    return {"settings": {}, "secrets": {}}
+
+
+def all_schemas():
+    """{"shared": schema, "<app>": schema, ...} for every app that declares settings."""
+    out = {"shared": sdk_schema()}
+    for root in app_roots():
+        if not os.path.isdir(root):
+            continue
+        for n in sorted(os.listdir(root)):
+            p = os.path.join(root, n, "settings.toml")
+            if n not in out and os.path.exists(p) and os.path.exists(os.path.join(root, n, "cp0app")):
+                out[n] = load_schema(p)
+    return out
+
+
+def _show_schema(sch):
+    for k, info in sch["settings"].items():
+        v, where = cp0conf.lookup(k)
+        if v is None:
+            hint = info.get("default")
+            hint = ("default %s" % hint) if hint is not None else ("e.g. %s" % info["example"] if "example" in info else "unset")
+            print("  %s  (%s)" % (k, hint))
+        else:
+            print("  %s = %s  [%s]" % (k, v, where.replace(HOME, "~", 1)))
+        if info.get("about"):
+            print("      " + info["about"])
+    for k, info in sch["secrets"].items():
+        where = cp0conf.secret_where(k)
+        print("  %s  secret: %s" % (k, ("set [%s]" % where.replace(HOME, "~", 1)) if where
+                                      else "not set (cp0-secret set %s)" % k))
+        if info.get("about"):
+            print("      " + info["about"])
+
+
+def cmd_settings(a):
+    schemas = all_schemas()
+    if a.name:
+        if a.name not in schemas:
+            die("%s declares no settings (no settings.toml)" % a.name)
+        _show_schema(schemas[a.name])
+        return
+    print("shared:")
+    _show_schema(schemas.pop("shared"))
+    print("\napps (cp0-app settings NAME for details):")
+    for n, sch in schemas.items():
+        keys = list(sch["settings"]) + list(sch["secrets"])
+        have = sum(1 for k in sch["settings"] if cp0conf.lookup(k)[0] is not None) + \
+            sum(1 for k in sch["secrets"] if cp0conf.secret_where(k))
+        print("  %-14s %d of %d set" % (n, have, len(keys)))
+
+
+def _declared(key):
+    """("setting"|"secret", app) where KEY is declared, or (None, None)."""
+    for n, sch in all_schemas().items():
+        if key in sch["settings"]:
+            return "setting", n
+        if key in sch["secrets"]:
+            return "secret", n
+    return None, None
+
+
+def cmd_set(a):
+    kind, app = _declared(a.key)
+    if kind == "secret":
+        die("%s is a secret: type it with `cp0-secret set %s` so it never lands in a settings file" % (a.key, a.key))
+    if not KEY_RE.match(a.key):
+        die("setting names are letters, digits and _: %r" % a.key)
+    if "\n" in a.value:
+        die("a value is one line")
+    if kind is None:
+        print("note: no app declares %s (typo?); saving it anyway" % a.key)
+    cp0conf.set_setting(a.key, a.value)
+    print("%s=%s saved in ~/.config/cp0/settings" % (a.key, a.value))
+    if os.environ.get("CP0_" + a.key):
+        print("note: CP0_%s in your environment still overrides it" % a.key)
+
+
+def cmd_unset(a):
+    if not KEY_RE.match(a.key):
+        die("setting names are letters, digits and _: %r" % a.key)
+    cp0conf.set_setting(a.key, None)
+    v, where = cp0conf.lookup(a.key)
+    print("removed %s from ~/.config/cp0/settings" % a.key + ("; still %s from %s" % (v, where.replace(HOME, "~", 1)) if where else ""))
+
+
+def cmd_promote(a):
+    """Private app -> public repo. Refuses on any leak-scan or gitleaks hit."""
+    src = next((os.path.join(r, a.name) for r in app_roots()[1:]
+                if os.path.exists(os.path.join(r, a.name, "cp0app"))), None)
+    if os.path.lexists(os.path.join(APPS, a.name)):              # any folder: move() would nest into it
+        die("%s already exists in %s; rename the app or clear that folder first" % (a.name, APPS))
+    if not src:
+        die("no private app %s (looked in APPS_EXTRA: %s)" % (a.name, ", ".join(app_roots()[1:]) or "none set"))
+    dst = os.path.join(APPS, a.name)
+    scan = os.path.join(APPS, "tools", "oss-scan.sh")
+    if not os.path.exists(scan):
+        die("no leak scanner at %s; can't promote without it" % scan)
+    r = subprocess.run(["sh", scan, "--dir", src])
+    if r.returncode != 0:
+        die("leak scan failed: move those values into settings (settings.toml) and try again")
+    if shutil.which("gitleaks"):
+        r = subprocess.run(["gitleaks", "detect", "--no-git", "--redact", "--no-banner", "-s", src])
+        if r.returncode != 0:
+            die("gitleaks found a secret in %s; remove it (and rotate it) first" % src)
+    old_root = os.path.dirname(src)
+    shutil.move(src, dst)
+    print("moved %s -> %s" % (src.replace(HOME, "~", 1), dst.replace(HOME, "~", 1)))
+    if _setting("APPS_GIT_SAVE") == "1" and subprocess.run(
+            ["git", "-C", old_root, "rev-parse", "--git-dir"], capture_output=True).returncode == 0:
+        subprocess.run(["git", "-C", old_root, "add", "-A", "--", a.name], capture_output=True)
+        subprocess.run(["git", "-C", old_root, "commit", "-qm", "%s: promoted to the public apps" % a.name,
+                        "--", a.name], capture_output=True)
+    if os.path.exists(os.path.join(DESKTOP_DIR, "user-%s.desktop" % a.name)):
+        subprocess.run(["sudo", "-n", "/usr/local/sbin/cp0-app-register", "add", a.name])
+    git_save("%s: new public app" % a.name, a.name)
+    print("next: check %s/settings.toml declares what it reads, then commit if APPS_GIT_SAVE is off" % a.name)
+
+
+def main():
+    p = argparse.ArgumentParser(prog="cp0-app", description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    sp = p.add_subparsers(dest="cmd", required=True)
+    s = sp.add_parser("new"); s.add_argument("name"); s.add_argument("--kind", default="python", choices=["python", "c", "terminal"])
+    s.add_argument("--folder"); s.add_argument("--label"); s.set_defaults(fn=cmd_new)
+    s = sp.add_parser("test"); s.add_argument("name"); s.add_argument("keys", nargs="*")
+    s.add_argument("--timeout", type=float, default=15); s.add_argument("--input", default="")
+    s.set_defaults(fn=cmd_test)
+    s = sp.add_parser("install"); s.add_argument("name"); s.add_argument("--folder")
+    s.add_argument("-m", "--message", help="git commit message: what changed"); s.set_defaults(fn=cmd_install)
+    s = sp.add_parser("remove"); s.add_argument("name"); s.add_argument("--delete", action="store_true"); s.set_defaults(fn=cmd_remove)
+    sp.add_parser("list").set_defaults(fn=cmd_list)
+    sp.add_parser("folders").set_defaults(fn=cmd_folders)
+    s = sp.add_parser("log"); s.add_argument("name"); s.set_defaults(fn=cmd_log)
+    s = sp.add_parser("shot"); s.add_argument("out", nargs="?"); s.set_defaults(fn=cmd_shot)
+    s = sp.add_parser("settings"); s.add_argument("name", nargs="?"); s.set_defaults(fn=cmd_settings)
+    s = sp.add_parser("set"); s.add_argument("key"); s.add_argument("value"); s.set_defaults(fn=cmd_set)
+    s = sp.add_parser("unset"); s.add_argument("key"); s.set_defaults(fn=cmd_unset)
+    s = sp.add_parser("promote"); s.add_argument("name"); s.set_defaults(fn=cmd_promote)
+    a = p.parse_args()
+    a.fn(a)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,5 @@
+name=logic
+label=logic
+kind=python
+folder=hardware
+terminal=false

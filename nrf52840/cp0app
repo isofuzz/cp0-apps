@@ -1,0 +1,5 @@
+name=nrf52840
+label=nrf52
+kind=python
+folder=radio/nrf
+terminal=false

@@ -1,0 +1,9 @@
+# lanwatch: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.LANWATCH_INTERVAL]
+about = "Seconds between network scans (at least 10)"
+default = "30"
+
+[settings.LANWATCH_DIR]
+about = "Folder for the saved baseline and history"
+default = "~/.local/share/lanwatch"

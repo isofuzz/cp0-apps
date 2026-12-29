@@ -1,0 +1,5 @@
+name=uhfrfid
+label=uhfrfid
+kind=python
+folder=radio/nfc
+terminal=false

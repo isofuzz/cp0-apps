@@ -1,0 +1,5 @@
+name=droneid
+label=droneid
+kind=python
+folder=radio/bluetooth
+terminal=false

@@ -1,0 +1,5 @@
+name=meshtastic
+label=meshtastic
+kind=python
+folder=radio/lora
+terminal=false

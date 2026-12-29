@@ -1,0 +1,5 @@
+name=lanwatch
+label=lanwatch
+kind=python
+folder=net
+terminal=false

@@ -1,0 +1,8 @@
+[Unit]
+Description=Ship the CardputerZero notes outbox to the Obsidian vault
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/share/cp0-notes/cp0-notes-sync
+# 75 = offline (EX_TEMPFAIL): normal for a pocket device, not a failed unit
+SuccessExitStatus=75

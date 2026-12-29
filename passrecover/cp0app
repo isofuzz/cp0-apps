@@ -1,0 +1,5 @@
+name=passrecover
+label=passrecover
+kind=python
+folder=tools
+terminal=false

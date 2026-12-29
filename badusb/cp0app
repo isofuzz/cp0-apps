@@ -1,0 +1,5 @@
+name=badusb
+label=badusb
+kind=python
+folder=hardware
+terminal=false

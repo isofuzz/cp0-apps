@@ -1,0 +1,5 @@
+name=bugsweep
+label=bugsweep
+kind=python
+folder=radio/sdr
+terminal=false

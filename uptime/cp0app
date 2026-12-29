@@ -1,0 +1,5 @@
+name=uptime
+label=uptime
+kind=python
+folder=homelab
+terminal=false

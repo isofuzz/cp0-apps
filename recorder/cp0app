@@ -1,0 +1,5 @@
+name=recorder
+label=recorder
+kind=python
+folder=sounds
+terminal=false

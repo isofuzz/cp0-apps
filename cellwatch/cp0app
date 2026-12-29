@@ -1,0 +1,5 @@
+name=cellwatch
+label=cellwatch
+kind=python
+folder=radio/sdr
+terminal=false

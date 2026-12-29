@@ -1,0 +1,10 @@
+[Unit]
+Description=One read request from the notes app to the vault
+
+[Service]
+Type=simple
+ExecStart=/usr/bin/python3 -I %h/.local/lib/cp0-vault-read/cp0-vault-read
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+RuntimeMaxSec=60

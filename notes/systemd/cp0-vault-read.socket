@@ -1,0 +1,16 @@
+[Unit]
+Description=The notes app's read-only line to the Obsidian vault
+
+# The notes app runs in the launcher's sandbox, which hides ~/.ssh; it asks
+# here and cp0-vault-read@.service (which holds ~/.ssh/cardputer-read) asks the
+# vault. ~/.local/lib is read-only inside the sandbox, so no app can swap the
+# socket or the helper for its own.
+[Socket]
+ListenStream=%h/.local/lib/cp0-vault-read/sock
+SocketMode=0600
+DirectoryMode=0700
+Accept=yes
+MaxConnections=4
+
+[Install]
+WantedBy=sockets.target

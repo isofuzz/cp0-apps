@@ -1,0 +1,5 @@
+name=geiger
+label=geiger
+kind=python
+folder=hardware
+terminal=false

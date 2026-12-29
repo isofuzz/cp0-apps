@@ -1,0 +1,445 @@
+#!/usr/bin/env python3
+"""cp0-tool: one front door to every app's headless JSON CLI, for the agent.
+
+  cp0-tool                      the apps that have a CLI, by launcher folder
+  (APP is the app's folder or its home-screen label: usbsee or usbwatch)
+  cp0-tool APP                  its default command if its CLI marks one "(default)"
+                                (gear: the what's-attached report), else its commands
+  cp0-tool APP CMD [ARGS...]    run it for real and print its one JSON object
+  cp0-tool --full APP CMD ...   don't trim long output
+  cp0-tool --timeout N APP ...  give up after N s (default 90)
+  cp0-tool --refresh            rebuild the `tools` skill's sub-files from the apps
+  cp0-tool search [-n N] QUERY  web search (homelab SearXNG): top 5 title/url/snippet, 5 s cap
+  cp0-tool fetch [--find W] URL a web page as plain text, ~7 kB, 8 s cap, no JS (webtools.py)
+  cp0-tool pdf URL|PATH [--toc|--find W|--pages A-B]  any PDF: section map, matching pages (pdftools.py;
+                                `datasheet` is the same)
+
+Runs ~/apps/APP/cli.py (CP0_APPS overrides the folder) with CP0_HEADLESS=1 and
+CP0_REAL=1, so tools touch the real radios/network instead of sample data. Apps
+whose CLI documents "run with CP0_HEADLESS=0" for real hardware get that
+instead. CLIs that are sample-only on purpose (attack tools) stay sample-only:
+their own code decides. Output longer than ~3 KB is trimmed (lists cut to 8
+items, long strings shortened) with a "_trimmed" note; --full prints it all.
+The exit status is the CLI's (non-zero = failed); 124 = timed out.
+
+The skill sub-files are generated, never hand-edited: one file per launcher
+folder, built from each CLI's docstring, the app's main.py one-liner, its
+folder on the home screen (live config, else its cp0app manifest), measured
+runtimes (~/.cache/cp0-tool/times.json, written by every run) and the
+hand-written recipes in recipes.txt next to SKILL.md.
+"""
+import ast
+import glob
+import json
+import os
+import re
+import signal
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+APPS = os.environ.get("CP0_APPS") or os.path.join(HOME, "apps")
+SKILL = os.environ.get("CP0_TOOL_SKILL") or os.path.join(HOME, ".pi/agent/skills/tools")
+LAYOUT = os.path.join(HOME, ".config/cardputerzero/config.json")
+TIMES = os.path.join(HOME, ".cache/cp0-tool/times.json")
+TRIM_AT = 3000
+DEFAULT_TIMEOUT = 90
+
+# Attack / active tools: whatever their CLI can do, the agent only uses them when
+# the user explicitly asks (the `security` skill's rules). Commands a CLI gates
+# behind --yes are flagged from its docstring; this list is for apps whose real
+# power is an attack (most of it lives behind the GUI's confirm screen).
+ACTIVE = {"deauth", "jacker", "badusb", "badbt", "eviltwin", "mitm", "implant", "catch",
+          "shell", "handshake", "webscan", "wraith"}
+SAMPLE_ONLY_RE = re.compile(r"CP0_REAL is deliberately|always forces the sample|forces CP0_HEADLESS=1 "
+                            r"and CP0_FAKE=1|Forces CP0_HEADLESS=1 and CP0_FAKE=1|never binds|"
+                            r"never advertises|always plays back the sample", re.I)
+HEADLESS0_RE = re.compile(r"run with CP0_HEADLESS=0|with CP0_HEADLESS=0", re.I)
+
+
+# ------------------------------------------------------------------ app facts
+def apps():
+    return sorted(os.path.basename(os.path.dirname(p))
+                  for p in glob.glob(os.path.join(APPS, "*", "cli.py")))
+
+
+def _doc(path):
+    try:
+        return ast.get_docstring(ast.parse(open(path).read())) or ""
+    except (OSError, SyntaxError, ValueError):
+        return ""
+
+
+def cli_doc(app):
+    return _doc(os.path.join(APPS, app, "cli.py"))
+
+
+def about(app):
+    """The app's one-liner: first sentence of main.py's docstring, 'name: ' dropped."""
+    d = _doc(os.path.join(APPS, app, "main.py"))
+    if not d:
+        return ""
+    para = " ".join(d.strip().split("\n\n")[0].split())
+    para = re.sub(r"^%s\s*[:-]+\s*" % re.escape(app), "", para, flags=re.I)
+    m = re.match(r"(.{20,160}?[.?!])(\s|$)", para)
+    s = m.group(1) if m else para[:160]
+    return s[0].upper() + s[1:] if s else s
+
+
+def manifest(app):
+    m = {}
+    try:
+        for ln in open(os.path.join(APPS, app, "cp0app")):
+            if "=" in ln:
+                k, v = ln.strip().split("=", 1)
+                m[k] = v
+    except OSError:
+        pass
+    return m
+
+
+def by_label(name):
+    """The app folder for a home-screen label ("usbwatch" -> usbsee), or None."""
+    want = re.sub(r"[^a-z0-9]", "", name.lower())
+    for p in glob.glob(os.path.join(APPS, "*", "cp0app")):
+        a = os.path.basename(os.path.dirname(p))
+        if re.sub(r"[^a-z0-9]", "", (manifest(a).get("label") or "").lower()) == want:
+            return a
+    return None
+
+
+def launcher_apps():
+    """Every app folder in ~/apps (manifest, main.py, .desktop or Makefile)."""
+    out = []
+    for d in sorted(glob.glob(os.path.join(APPS, "*/"))):
+        app = os.path.basename(d.rstrip("/"))
+        if app in ("agents", "sdk") or app.startswith("."):
+            continue
+        if any(os.path.exists(os.path.join(d, f)) for f in ("cp0app", "main.py", "Makefile")) \
+                or glob.glob(os.path.join(d, "*.desktop")):
+            out.append(app)
+    return out
+
+
+def folders():
+    """{app: launcher folder}. The live home layout wins (the user may have moved
+    things); the app's own manifest is the fallback."""
+    live = {}
+    try:
+        cfg = json.load(open(LAYOUT)).get("gh0st", {}).get("app", {})
+    except (OSError, ValueError):
+        cfg = {}
+    out = {}
+    for app in launcher_apps():
+        ident = lambda f: "".join(c if c.isalnum() else "_" for c in f)  # noqa: E731
+        for key in (ident("user-%s.desktop" % app), ident("%s.desktop" % app)):
+            if cfg.get(key, {}).get("folder"):
+                live[app] = cfg[key]["folder"]
+                break
+        out[app] = live.get(app) or manifest(app).get("folder") or "tools"
+    return out
+
+
+CMD_RE = re.compile(r"^(\s+)(cp0-[\w-]+|cli\.py)(?=\s|$)(.*)$")
+
+
+def usage_lines(app, doc=None):
+    """[(command, description)] from a CLI docstring's indented command lines
+    (`cp0-x cmd ...  # what` or `cli.py cmd ...   what`), as `cp0-tool APP ...`.
+    Deeper-indented lines after one are its wrapped description."""
+    doc = cli_doc(app) if doc is None else doc
+    out, indent = [], None
+    for ln in doc.splitlines():
+        m = CMD_RE.match(ln)
+        if m:
+            rest = m.group(3)
+            if "#" in rest:
+                cmd, desc = rest.split("#", 1)
+            else:
+                parts = re.split(r"\s{3,}", rest.strip(), maxsplit=1)
+                cmd, desc = parts[0], (parts[1] if len(parts) > 1 else "")
+            out.append([("cp0-tool %s %s" % (app, cmd.strip())).strip(), desc.strip()])
+            indent = len(m.group(1))
+        elif out and indent is not None and ln.strip() and len(ln) - len(ln.lstrip()) > indent + 2:
+            out[-1][1] = (out[-1][1] + " " + ln.strip().lstrip("#").strip()).strip()
+        else:
+            indent = None
+    return [tuple(x) for x in out]
+
+
+def default_cmd(app):
+    """The command `cp0-tool APP` runs with none given: the one whose CLI
+    docstring line says "(default)" (e.g. gear's report). None: show usage."""
+    for cmd, desc in usage_lines(app):
+        if desc.startswith("(default)"):
+            w = cmd.split()
+            return w[2] if len(w) > 2 else None
+    return None
+
+
+def env_for(app, doc=None):
+    doc = cli_doc(app) if doc is None else doc
+    env = dict(os.environ, CP0_REAL="1", CP0_HEADLESS="1")
+    if HEADLESS0_RE.search(doc):
+        env["CP0_HEADLESS"] = "0"
+    env.pop("CP0_FAKE", None)
+    return env
+
+
+# ------------------------------------------------------------------ running
+def _load_times():
+    try:
+        return json.load(open(TIMES))
+    except (OSError, ValueError):
+        return {}
+
+
+def _save_time(key, secs):
+    t = _load_times()
+    t[key] = round(secs, 1)
+    try:
+        os.makedirs(os.path.dirname(TIMES), exist_ok=True)
+        with open(TIMES + ".tmp", "w") as f:
+            json.dump(t, f, indent=0, sort_keys=True)
+        os.replace(TIMES + ".tmp", TIMES)
+    except OSError:
+        pass
+
+
+def trim(v, depth=0):
+    if isinstance(v, str):
+        return v if len(v) <= 240 else v[:237] + "..."
+    if isinstance(v, list):
+        out = [trim(x, depth + 1) for x in v[:8]]
+        if len(v) > 8:
+            out.append("... %d more (--full)" % (len(v) - 8))
+        return out
+    if isinstance(v, dict):
+        return {k: trim(x, depth + 1) for k, x in v.items()}
+    return v
+
+
+def run(app, args, timeout, full):
+    doc = cli_doc(app)
+    t0 = time.time()
+    try:
+        p = subprocess.Popen([sys.executable, os.path.join(APPS, app, "cli.py")] + args,
+                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                             env=env_for(app, doc), start_new_session=True)
+    except OSError as e:
+        print(json.dumps({"ok": False, "error": str(e)}))
+        return 1
+    try:
+        out, err = p.communicate(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(p.pid, signal.SIGTERM)
+            time.sleep(1)
+            os.killpg(p.pid, signal.SIGKILL)
+        except OSError:
+            pass
+        print(json.dumps({"ok": False, "error": "timed out after %d s (cp0-tool --timeout N "
+                                                "%s ... for longer)" % (timeout, app)}))
+        return 124
+    secs = time.time() - t0
+    out = out.strip()
+    if p.returncode == 0 and args and args[0] not in ("selftest", "-h", "--help"):
+        _save_time("%s %s" % (app, args[0]), secs)
+    if not out:
+        tail = " ".join((err or "").strip().splitlines()[-3:])[:400]
+        print(json.dumps({"ok": False, "error": "no output (exit %d) %s" % (p.returncode, tail)}))
+        return p.returncode or 1
+    if not full and len(out) > TRIM_AT:
+        try:
+            d = json.loads(out.splitlines()[-1] if out.count("\n") else out)
+            d = trim(d)
+            d["_trimmed"] = "long output shortened; add --full for everything"
+            out = json.dumps(d, ensure_ascii=False)
+        except ValueError:
+            out = out[:TRIM_AT] + "\n... (trimmed; --full for everything)"
+    print(out)
+    return p.returncode
+
+
+# ------------------------------------------------------------------ listing
+def group_of(folder):
+    return folder.replace("·", "-").replace("/", "-")
+
+
+def listing():
+    fl = folders()
+    groups = {}
+    for a in apps():
+        groups.setdefault(fl.get(a, "tools"), []).append(a)
+    lines = ["cp0-tool APP CMD: run an app's CLI for real (JSON). cp0-tool APP: its commands."]
+    for g in sorted(groups):
+        lines.append("%s: %s" % (g, " ".join(groups[g])))
+    lines.append("web: cp0-tool search \"QUERY\" (top 5 results) · cp0-tool fetch URL (page as text) · "
+                 "cp0-tool pdf PDF_URL [--find W] (datasheets, manuals)")
+    lines.append("Details per folder: %s/<folder>.md" % SKILL.replace(HOME, "~"))
+    print("\n".join(lines))
+
+
+def show_usage(app):
+    doc = cli_doc(app)
+    note = ("(cp0-tool already sets the real-mode env vars below for you; just run "
+            "`cp0-tool %s CMD`.)" % app)
+    print(note + "\n\n" + re.sub(r"(?m)^(\s*)(cp0-[\w-]+|cli\.py)(?=\s)", r"\1cp0-tool " + app, doc))
+
+
+# ------------------------------------------------------------------ skill build
+def _recipes():
+    """{group or '*': [lines]} from recipes.txt ([group] headers, '- ' lines)."""
+    out, cur = {}, None
+    for path in (os.path.join(SKILL, "recipes.txt"),):
+        try:
+            for ln in open(path):
+                ln = ln.rstrip("\n")
+                m = re.match(r"^\[(.+)\]\s*$", ln)
+                if m:
+                    cur = m.group(1).strip()
+                elif cur and ln.strip() and not ln.startswith(";"):
+                    out.setdefault(cur, []).append(ln)
+        except OSError:
+            pass
+    return out
+
+
+def _safety(app, doc):
+    gated = "--yes" in doc
+    sample = SAMPLE_ONLY_RE.search(doc)
+    notes = []
+    if app in ACTIVE:
+        notes.append("ACTIVE/attack tool: only when the user explicitly asks; explain first; "
+                     "own gear only")
+    if gated:
+        notes.append("--yes commands transmit or change real things: only when the user asks "
+                     "for exactly that")
+    if sample:
+        notes.append("this CLI is sample-only on purpose (no real attack from a script); the real "
+                     "thing is the app on screen")
+    return notes
+
+
+def build():
+    fl = folders()
+    times = _load_times()
+    rec = _recipes()
+    groups = {}
+    for a in apps():
+        groups.setdefault(fl.get(a, "tools"), []).append(a)
+    no_cli = {}
+    for a, f in fl.items():
+        if not os.path.exists(os.path.join(APPS, a, "cli.py")) and a not in ("agents", "sdk"):
+            no_cli.setdefault(f, []).append(a)
+    os.makedirs(SKILL, exist_ok=True)
+    for old in glob.glob(os.path.join(SKILL, "*.md")):
+        if os.path.basename(old) not in ("SKILL.md",):
+            os.remove(old)
+    index = []
+    for g in sorted(set(groups) | set(no_cli)):
+        name = group_of(g)
+        L = ["# %s: tools in the launcher's %s folder" % (name, g), "",
+             "Run `cp0-tool APP CMD [ARGS]` (real mode, one JSON object, long output trimmed;",
+             "`--full` for all). `cp0-tool APP` prints an app's full help. Generated from",
+             "the apps by `cp0-tool --refresh`; don't edit.", ""]
+        if rec.get(g):
+            L += ["Recipes:"] + rec[g] + [""]
+        for a in groups.get(g, []):
+            doc = cli_doc(a)
+            label = manifest(a).get("label") or a
+            shown = "" if label == a else " (shown as \"%s\")" % label
+            L.append("## %s%s%s" % (a, shown, (": " + about(a)) if about(a) else ""))
+            for n in _safety(a, doc):
+                L.append("! " + n)
+            for cmd, desc in usage_lines(a, doc):
+                w = cmd.split()
+                if len(w) > 2 and w[2] == "selftest":
+                    continue
+                t = times.get("%s %s" % (a, w[2])) if len(w) > 2 else None
+                L.append("- `%s`%s%s" % (cmd, (" ~%gs" % t) if t else "",
+                                          (": " + desc) if desc else ""))
+            L.append("")
+        if no_cli.get(g):
+            L.append("On screen only (no CLI): %s. Open them from the launcher." %
+                     ", ".join(sorted(no_cli[g])))
+        with open(os.path.join(SKILL, name + ".md"), "w") as f:
+            f.write("\n".join(L).rstrip() + "\n")
+        line = ", ".join(groups.get(g, [])) or "-"
+        if no_cli.get(g):
+            line += " (screen only: %s)" % ", ".join(sorted(no_cli[g]))
+        index.append("- %s: %s -> `%s.md`" % (g, line, name))
+    # apps.md: every launcher app (CLI or not), one line each, for "which app
+    # does X?" questions: name, folder, what it's for, how the agent drives it.
+    A = ["# Every app on the home screen, one line each", "",
+         "For \"which app should I use for X?\": name the app and its launcher folder.",
+         "[cli] = the agent can run it: `cp0-tool APP` shows its commands. [screen] = the",
+         "user opens it from the launcher. Generated by `cp0-tool --refresh`.", ""]
+    for g in sorted(set(groups) | set(no_cli)):
+        A.append("## %s" % g)
+        for a in sorted(groups.get(g, []) + no_cli.get(g, [])):
+            label = manifest(a).get("label") or a
+            name = a if label == a else "%s (shown as \"%s\")" % (a, label)
+            A.append("- %s [%s]: %s" % (name, "cli" if a in groups.get(g, []) else "screen",
+                                        about(a) or "-"))
+        A.append("")
+    with open(os.path.join(SKILL, "apps.md"), "w") as f:
+        f.write("\n".join(A).rstrip() + "\n")
+    sk = os.path.join(SKILL, "SKILL.md")
+    try:
+        text = open(sk).read()
+        text = re.sub(r"(<!-- groups -->\n).*?(<!-- /groups -->)",
+                      lambda m: m.group(1) + "\n".join(index) + "\n" + m.group(2), text, flags=re.S)
+        with open(sk, "w") as f:
+            f.write(text)
+    except OSError:
+        pass
+    print(json.dumps({"ok": True, "skill": SKILL, "groups": len(index),
+                      "apps": sum(len(v) for v in groups.values())}))
+    return 0
+
+
+# ------------------------------------------------------------------ main
+def main(argv):
+    full, timeout = False, DEFAULT_TIMEOUT
+    while argv and argv[0].startswith("--"):
+        a = argv.pop(0)
+        if a == "--full":
+            full = True
+        elif a == "--timeout" and argv:
+            timeout = int(argv.pop(0))
+        elif a == "--refresh":
+            return build()
+        elif a in ("--help", "-h"):
+            print(__doc__.strip())
+            return 0
+        else:
+            print(json.dumps({"ok": False, "error": "unknown option %s" % a}))
+            return 2
+    if not argv:
+        listing()
+        return 0
+    app = argv[0]
+    if app in ("search", "fetch", "pdf", "datasheet") and not os.path.exists(os.path.join(APPS, app, "cli.py")):
+        sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+        if app in ("pdf", "datasheet"):
+            import pdftools                              # any PDF (datasheets first) through pdftotext
+            return pdftools.main(argv[1:])
+        import webtools                                  # web search / page reading (stdlib only)
+        return webtools.main(argv)
+    if app not in apps():
+        app = by_label(app) or app                     # the home-screen name works too
+    if app not in apps():
+        print(json.dumps({"ok": False, "error": "no CLI for %r; run cp0-tool to list apps" % app}))
+        return 2
+    if len(argv) == 1 and default_cmd(app):
+        return run(app, [default_cmd(app)], timeout, full)
+    if len(argv) == 1 or argv[1] in ("-h", "--help", "help"):
+        show_usage(app)
+        return 0
+    return run(app, argv[1:], timeout, full)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

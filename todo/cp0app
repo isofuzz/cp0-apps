@@ -1,0 +1,5 @@
+name=todo
+label=todo
+kind=python
+folder=homelab
+terminal=false

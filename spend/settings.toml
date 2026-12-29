@@ -1,0 +1,8 @@
+# spend: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.SPEND_URL]
+about = "Your Sure (or Maybe) finance server address"
+example = "https://sure.example.com"
+
+[secrets.sure-key]
+about = "Sure API key, sent as X-Api-Key (file ~/.config/cp0/tokens/sure-key)"

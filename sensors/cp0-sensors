@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-sensors: headless JSON CLI for the sensors app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/sensors/cp0-sensors ~/.local/bin/cp0-sensors
+exec python3 "$HOME/apps/sensors/cli.py" "$@"

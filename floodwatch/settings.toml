@@ -1,0 +1,10 @@
+# blewatch: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.BLEWATCH_MIN]
+about = "New random Bluetooth addresses per window that raise an alert (at least 4)"
+default = "20"
+
+[settings.BLEWATCH_RSSI]
+about = "Signal floor in dBm; raise it toward -50 to count only nearby devices"
+default = "-100"
+example = "-60"

@@ -1,0 +1,5 @@
+name=passwords
+label=passwords
+kind=python
+folder=tools
+terminal=false

@@ -1,0 +1,34 @@
+# usb
+
+Make the CardputerZero a pocket USB device you plug into any computer.
+
+## Hardware prerequisite
+Set the physical **USB-SW** slide switch (left edge) to **SLAVE**, and plug the
+**right-side USB-C** into the host computer. The switch is not software-readable;
+the app shows whether a host actually connected ("host connected"), not the
+switch position. In Host mode the gadget binds but no host ever sees it.
+
+## Roles (one at a time -- a single USB controller)
+- **USB drive** -- a FAT image (`~/.local/share/cp0-usb/stick.img`) the host
+  mounts as a removable drive. Hand off firmware (pairs with the flasher's staged
+  images), drop files either way. Read/write or read-only.
+- **USB Ethernet** -- the host gets a network interface. "Link only" just connects
+  host <-> Zero (10.55.0.1); "share internet" NATs the host out through the Zero's
+  Wi-Fi/mesh and hands it an address via dnsmasq -- the Zero as a travel router.
+- **USB serial** -- a `/dev/ttyGS0` here, a COM/tty port on the host.
+
+## How it's built
+`cp0gadget.py` (SDK) composes the Linux USB gadget (configfs/libcomposite) on the
+CM0's dwc2 controller -- shared with badusb. `usbctl.py` is the privileged engine
+(gadget + stick image + NAT/DHCP), run as root via sudo. `main.py` is the UI.
+The image sits in the user's home, so usbctl opens it by file descriptor with
+O_NOFOLLOW and refuses symlinks, hard links and files not owned by the user.
+
+## CLI
+    cp0-gadget status
+    cp0-gadget stick [ro]        present the drive
+    cp0-gadget eth [--share]     USB Ethernet (optionally share internet)
+    cp0-gadget serial            USB serial
+    cp0-gadget stop              stop being a USB device
+    cp0-gadget stick-reset [MB]  erase the drive (new image built first, then swapped in)
+    cp0-gadget selftest

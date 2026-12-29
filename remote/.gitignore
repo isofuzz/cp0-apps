@@ -1,0 +1,2 @@
+# learned IR captures are recorded on the device; never commit them
+data/

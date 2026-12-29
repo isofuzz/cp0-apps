@@ -1,0 +1,6 @@
+# sentry: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.SENTRY_DEMO]
+about = "Show simulated deauth bursts on the device with no adapter (labelled SAMPLE, never sounds the alarm)"
+default = "0"
+choices = ["0", "1"]

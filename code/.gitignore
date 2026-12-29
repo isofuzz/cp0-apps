@@ -1,0 +1,3 @@
+data/fake-code/
+__pycache__/
+*.pyc

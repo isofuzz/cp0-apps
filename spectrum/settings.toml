@@ -1,0 +1,5 @@
+# sdr: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.SDR_FM_PRESETS]
+about = "Your FM stations, as a comma list of name=MHz"
+example = "jazz=88.3,news=93.9"

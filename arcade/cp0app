@@ -1,0 +1,5 @@
+name=arcade
+label=arcade
+kind=python
+folder=homelab
+terminal=false

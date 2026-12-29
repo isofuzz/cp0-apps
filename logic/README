@@ -1,0 +1,5 @@
+logic: see system/peripherals/bench/README.md (wiring, LA-header pin map,
+settings, first-contact checks, the "later" list).
+
+  main.py  cp0 UI only
+  la.py  UI-free driver with FAKE data (CLI: python3 la.py selftest)

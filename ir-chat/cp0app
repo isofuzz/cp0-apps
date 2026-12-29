@@ -1,0 +1,5 @@
+name=ir-chat
+label=ir chat
+kind=python
+folder=radio/ir
+terminal=false

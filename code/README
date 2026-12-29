@@ -1,0 +1,42 @@
+code: an agent writes and runs programs on the Cardputer
+========================================================
+
+The sibling of the flasher, but the target is this device, not an MCU. Describe
+what you want; a pi-rust agent writes the code, runs it here, reads the output
+and fixes it. Two kinds of output:
+
+  - small servers (IoT / test / local endpoints), reachable only over the mesh
+    (the host firewall drops LAN inbound), supervised and memory-capped;
+  - programs that can be promoted to launcher apps.
+
+Pick a language per project: python runs here directly; c++ and rust are compiled
+to build/<name> -- on the device itself (g++ / rustc, memory-capped) when no remote
+build host is set, or on a build host via cp0build when build_native_url is set
+(keeps heavy or crate-dependent builds off the 414 MB box). Talk mode (Tab > speak
+replies, off by default) reads the agent's reply aloud via cp0tts.
+
+On-device native builds need the compilers present: g++ (c++) and rustc (rust;
+std-only -- projects that pull external crates want a remote host). apt-get install
+them if missing; the build reports clearly when a toolchain or host is absent.
+
+Layout (shares the flasher's engine where it can):
+  codeproj.py   projects under ~/code/<name>/ (language, files, undo snapshots)
+  runner.py     run a server as a transient systemd --user unit: start / stop /
+                restart / status / logs, memory-capped, 0.0.0.0 (mesh-only)
+  codebuild.py  python = no build; c++/rust build on-device (g++/rustc, capped) or remote (cp0build)
+  codegit.py    version ~/code to a configured git remote, via the shared cp0git
+  agentcode.py  the pi-rust engineer (cp0agent.Turn) + agent_prompt.md
+  cli.py        cp0-code: the headless control used by the agent and the agent app
+  main.py       the UI (project list, agent chat, server controls, promote)
+
+Shared SDK modules used: cp0git (version control), cp0code (view / edit source),
+cp0agent (the pi-rust runner), cp0tts (talk mode), cp0build (remote compile client).
+
+Config (~/.config/cp0/settings or env):
+  code_remote / CP0_CODE_REMOTE       git remote for ~/code (off if unset)
+  code_ssh_key / CP0_CODE_SSH_KEY     per-repo deploy key
+  CP0_CODE_MEM_HIGH/MAX/SWAP          per-server memory caps (default 80M/96M/32M)
+  CODE_MODELS                         model list the agent cycles (else AGENT_MODELS)
+
+Headless: CP0_HEADLESS=1 forces FAKE (sample projects, no real services). The CLI
+selftest runs there:  python3 cli.py selftest

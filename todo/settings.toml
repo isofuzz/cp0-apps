@@ -1,0 +1,8 @@
+# todo: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.TODO_URL]
+about = "Your Vikunja server address"
+example = "https://todo.example.com"
+
+[secrets.vikunja-token]
+about = "Vikunja API token, sent as a Bearer token (file ~/.config/cp0/tokens/vikunja-token): in Vikunja, Settings > API Tokens"

@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html>
+<head><title>CardputerZero Field Manual</title></head>
+<body>
+
+<h1>CardputerZero Field Manual</h1>
+
+<p>This manual covers what the device is, how to use it, and what each drawer
+on the home screen is for. It is meant to be read on the device, in the wiki
+app.</p>
+
+<h2>What it is</h2>
+
+<p>The CardputerZero is a pocket Linux computer. Inside is a Raspberry Pi CM0
+(four small cores, 512 MB RAM, about 256 MB of that free for apps). On the
+outside are a 320 by 170 screen, a hardware keyboard, an IMX219 camera, and a
+header on the back for plug-in radio caps (LoRa, sub-GHz CC1101, nRF24, IR).</p>
+
+<p>It runs Gh0st OS, a small keyboard-driven launcher on top of Debian. There is
+no mouse and no desktop; you use the keyboard for everything.</p>
+
+<p>Storage is a single microSD card, which affects how you should turn it off.</p>
+
+<h2>Powering on and off</h2>
+
+<p>Press the power button to switch on. Gh0st boots to the home screen in a few
+seconds.</p>
+
+<p>To switch off, shut down cleanly through the power button or the menu. Do not
+yank the power or pull the SD card while the device is running.</p>
+
+<p>The operating system, your apps, your notes and your photos are all on that
+one microSD card. Cutting power during a write can corrupt it, and then the
+device will not boot. If you have to force it off because it has hung, expect a
+longer boot next time while the card is checked.</p>
+
+<h2>The home screen and its drawers</h2>
+
+<p>The home screen is a grid of drawers. Move with the arrows and press enter to
+open one and see its apps. Esc backs out. The drawers group apps by purpose:</p>
+
+<ul>
+<li><b>homelab</b>: apps that talk to servers you run yourself (pulse, home,
+alerts, spend, todo), plus notes and wiki.</li>
+<li><b>comms</b>: radio text chat with beam, mesh and chat.</li>
+<li><b>radio</b>: sdr, subghz, jacker, nfc and ir.</li>
+<li><b>wifi</b>: Wi-Fi scanning and the radar view.</li>
+<li><b>net</b>: network recon apps such as scan and sniff.</li>
+<li><b>sound</b>: mote, tick, piano and jukebox.</li>
+<li><b>sensors</b>: camera and sensors.</li>
+<li><b>tools</b>: flasher, recover and tv.</li>
+<li><b>games</b>: arcade, the retro game launcher.</li>
+</ul>
+
+<p>Apps can be moved between drawers, so yours may not match this list.</p>
+
+<h2>The keys, everywhere</h2>
+
+<p>Every app uses the same keys. On the hardware keyboard the arrows are Fn
+held with F, Z, X and C, and punctuation is on the Sym layer. The apps only
+need plain letters and digits.</p>
+
+<ul>
+<li>Arrows: move.</li>
+<li>Enter: select or confirm.</li>
+<li>Esc: back one level, or quit at the top level.</li>
+<li>Space: the main action on the screen (capture, play, start, stop).</li>
+<li>Question mark: help for this app.</li>
+<li>Digits 1 to 9: jump to a list item or a mode.</li>
+<li>q: quit, in the terminal-style apps.</li>
+<li>Del or backspace: delete.</li>
+</ul>
+
+<p>Each app also shows a hint line at the bottom of the screen with the keys
+that work right now. If you are unsure, read that line or press the question
+mark.</p>
+
+<h2>The design idea</h2>
+
+<p>The apps are black and white only. State is shown with fills, borders and
+weight, and the selected item is drawn in reverse. The layout borrows from
+instrument panels and signal readouts: bordered data fields with small labels,
+dense but readable on a small screen.</p>
+
+<p>A screen should make sense before it looks good. Each app explains what is
+happening in one plain line, with more under the question mark.</p>
+
+<h2>A tour of the apps</h2>
+
+<h3>homelab: your own servers</h3>
+
+<p>These apps need the address of your server, set in
+~/.config/cp0/settings. Each one tells you which setting it needs if it is
+missing.</p>
+
+<p><b>pulse</b> shows whether your machines and services are up and reachable
+from the device. One screen shows this device's RAM, disk, temperature and
+uptime, your Tailscale hosts, and your services with their latency. Enter opens
+the detail for a host or service; r checks again.</p>
+
+<p><b>home</b> is a Home Assistant remote. It shows whatever you tagged for the
+Cardputer in Home Assistant, grouped by room. Switches and lights toggle,
+numbers step up and down, and sensors show their readings.</p>
+
+<p><b>alerts</b> is a newest-first inbox of your ntfy notifications.
+<b>spend</b> shows your budget: spending this week, a trend line and recent
+transactions. <b>todo</b> lists your tasks and lets you tick them off. It works
+offline and sends the change once the server is reachable again. Apart from
+todo's tick, these apps only read from the server.</p>
+
+<p><b>notes</b> is a line-based editor that writes into an Obsidian vault kept in
+git. The on-device terminal is only about nine rows tall, so notes prints from
+the top down and you type your note line by line instead of in a full-screen
+editor.</p>
+
+<p><b>wiki</b> is the reader you are using now. It searches offline reference
+libraries (Kiwix ZIM files and the bundled articles) and shows each page as
+plain text. Scroll with the page keys; esc or q leaves.</p>
+
+<h3>sensors: camera and the physical world</h3>
+
+<p><b>camera</b> is a full-screen viewfinder for the IMX219 with a lo-fi look, a
+little like a Game Boy Camera. The live frame fills the screen in colour, with a
+black-and-white rule-of-thirds grid and a thin control strip that hides a couple
+of seconds after your last key press. Space is the shutter. l cycles the look (or digits 1 to 9 jump to one), g toggles the
+grid, t cycles the self-timer between off, 3, 5 and 10 seconds, and h shows a
+histogram. Shots save to your Pictures folder.</p>
+
+<p>e opens the exposure controls, a small strip over the bottom of the frame:
+up and down pick ev, shutter, iso or white balance, left and right change it,
+del puts one back to auto, and tab shows the rarer ones (metering, flicker,
+contrast, colour, sharpness, noise reduction, white balance gains). Grey values
+marked auto are what the camera chose itself. k locks those choices, a returns
+everything to auto, and while anything is off auto a small note sits in the top
+corner. Shutters past 1/8 s are taken at full length for the photo, up to about
+6 seconds, with an exposing bar while it runs.</p>
+
+<p><b>sensors</b> is a dashboard that changes with what is plugged in. The
+built-in motion sensor and compass always show as a compass dial and a pitch,
+roll and yaw readout. With a Grove ENV module you also get temperature,
+humidity and pressure, and with a light sensor a lux bar. A row of labels at the
+top shows what was detected.</p>
+
+<h3>radio: the RF toolkit</h3>
+
+<p>These apps drive the plug-in caps. Only one radio job runs at a time, and an
+app stops its radio when you leave it, so nothing keeps transmitting in the
+background. sdr, subghz and jacker share the <b>waterfall</b>, a scrolling
+black-and-white display where stronger signals are drawn denser.</p>
+
+<p><b>sdr</b> is a front end for an RTL-SDR dongle, with four modes: a spectrum
+sweep with the waterfall, broadcast FM, a 433 MHz sensor decoder (weather, tyre
+pressure, doorbells), and an aircraft tracker.</p>
+
+<p><b>subghz</b> is a Flipper-style sub-GHz tool on the CC1101 cap: sweep the ISM
+bands to find a remote's frequency, capture its raw burst, save it, and replay
+it after an on-screen confirmation. Use it only on your own devices. Rolling-code
+fobs will not work on replay.</p>
+
+<p><b>jacker</b> drives the 2.4 GHz nRF24 side of the combo cap: scan the
+channels, look for nearby wireless keyboard and mouse dongles, and test a
+vulnerable dongle of your own, again after a confirmation.</p>
+
+<p><b>nfc</b> reads and (for your own cards) emulates 13.56 MHz tags on the
+PN532 reader. <b>ir</b> is a universal remote: point a real remote at the
+built-in receiver to learn a button, then fire it back from a grid.</p>
+
+<h3>wifi and net: looking at networks</h3>
+
+<p><b>wifi</b> scans the air and shows access points on a radar-style view. On
+the built-in Wi-Fi it can see and scan networks; the heavier monitor-mode work
+needs a USB adapter (see the Kali guide).</p>
+
+<p>The <b>net</b> drawer has recon apps that give the Kali tools a simpler,
+Flipper-style front end. <b>scan</b> sweeps your subnet and lists the hosts it finds (address,
+vendor, how many open ports); pick a host to see its open ports and services.
+A <b>wifi scan</b> app shows access points as signal bars with channel and
+encryption, and can capture a WPA handshake on your own network. <b>sniff</b>
+shows live top talkers and protocols.</p>
+
+<p>These apps work the same way. Each screen has one main action: pick a target
+with the arrows and press space. Status is shown in plain words ("7 devices
+found"), and you can toggle the raw tool log if you want it. A line at the top
+says what is happening, and the question mark explains the result. Any of them
+can drop you into the Kali terminal to type commands yourself. The tools run
+with only the network capabilities they need, never as root on the host.</p>
+
+<h3>comms, sound, tools and games</h3>
+
+<p><b>beam</b> is direct device-to-device radio chat over a LoRa or sub-GHz cap.
+Two Cardputers on the same band and channel hear each other without any network.
+<b>mesh</b> and <b>chat</b> talk to a real Meshtastic or MeshCore node.</p>
+
+<p>In sound, <b>mote</b> and <b>tick</b> are small sound and metronome tools,
+<b>piano</b> is a keyboard instrument, and <b>jukebox</b> streams your own music
+library. In tools, <b>flasher</b> reflashes an ESP32 or ESP8266 over USB (pick
+the port, read the chip, pick a firmware file and offset, confirm, watch the
+progress), <b>recover</b> cracks the password of a file you own and forgot, and
+<b>tv</b> turns the keyboard into a remote for a Google TV. <b>arcade</b> in
+games downloads a ROM from your own library and hands the screen to RetroArch.</p>
+
+<h2>Type it, or ask it</h2>
+
+<p>When an app doesn't cover something, use the Terminal. It gives you the full
+Debian system without a sandbox, so it is where you install things and run
+commands. Scroll its output with the page keys; esc or q returns you to
+typing.</p>
+
+<p>You can also ask the on-device agent, pi, in plain language. It runs the
+tools for you or explains them.</p>
+
+<h2>Troubleshooting</h2>
+
+<p><b>The screen will not wake.</b> Press a key; the display sleeps to save
+battery. If it is frozen, a clean shutdown and restart is safer than cutting
+power. Don't restart the launcher service by hand, because that locks the
+screen.</p>
+
+<p><b>An app shows a blank screen.</b> This is usually a terminal-style app that
+tried to draw more rows than the small terminal has. Press esc or q and launch
+it again. If an app you wrote does this, make it print from the top down
+instead of drawing a fixed-height layout.</p>
+
+<p><b>A radio app says no device.</b> The cap isn't detected. Power the device
+off before swapping a cap on the back header (only one fits at a time) and check
+that it is seated. For USB radios such as an SDR dongle or a Wi-Fi adapter, use
+a powered hub. They draw more than the single port supplies and will brown out,
+especially while transmitting. If a LoRa app and the mesh app both want the cap,
+only one can use it at a time.</p>
+
+<p><b>Something runs out of memory.</b> There is little RAM. Close other apps,
+and don't expect heavy desktop tools to run.</p>
+
+</body>
+</html>

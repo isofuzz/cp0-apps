@@ -1,0 +1,9 @@
+# opsec: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.OPSEC_HOSTNAME]
+about = "Bland hostname that travel mode suggests"
+default = "debian"
+
+[settings.OPSEC_BT_ALIAS]
+about = "Bland Bluetooth name that travel mode suggests"
+default = "BT Device"

@@ -1,0 +1,5 @@
+name=pinewatch
+label=pinewatch
+kind=python
+folder=radio/wifi
+terminal=false

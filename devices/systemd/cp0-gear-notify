@@ -1,0 +1,14 @@
+#!/bin/sh
+# cp0-gear-notify: a Gh0st notice ("+ Alfa AWUS036ACM" / "- Alfa AWUS036ACM")
+# when USB gear is plugged in or pulled out while another app is in front.
+# Event-driven: it sleeps in `udevadm monitor` until the kernel announces a USB
+# device, then runs the gear CLI once for it. No polling; idle cost is one shell
+# and udevadm. The toast is mutable (t in the gear app; gear-toast.json).
+CLI="$(dirname "$(readlink -f "$0")")/../cli.py"
+udevadm monitor --udev --subsystem-match=usb/usb_device | while read -r _src _ts action path _rest; do
+  case "$action" in
+    add)    sleep 1                          # let drivers bind (tty, wlan)
+            python3 "$CLI" notify-add "$path" >/dev/null 2>&1 ;;
+    remove) python3 "$CLI" notify-remove "$path" >/dev/null 2>&1 ;;
+  esac
+done

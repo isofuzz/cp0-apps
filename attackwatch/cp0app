@@ -1,0 +1,5 @@
+name=attackwatch
+label=attackwatch
+kind=python
+folder=radio/wifi
+terminal=false

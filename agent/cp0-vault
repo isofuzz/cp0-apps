@@ -1,0 +1,258 @@
+#!/usr/bin/env python3
+"""cp0-vault: the agent's door to the user's Obsidian vault: read, write a note, append a section.
+
+  cp0-vault search WORDS                 notes that mention all the words: path + matching line
+  cp0-vault read PATH|NAME [--full]      a note's text (first ~6 kB; --full for up to 40 kB)
+  cp0-vault recent                       the notes changed last
+  cp0-vault list [FOLDER]                folders and notes in a folder
+  cp0-vault find NAME                    paths of notes with that name
+  cp0-vault append PATH --body TEXT [--heading H]   add a section to the end of a note
+                                         (made if it doesn't exist); nothing in it changes
+  cp0-vault write PATH --body TEXT       a new note at PATH (if PATH exists, the vault keeps
+                                         both: the new one lands as "name (cardputer).md")
+  --body-file FILE instead of --body for long text; --body - reads stdin.
+
+PATH is vault-relative, e.g. Research/my-doodad/specs.md (".md" added if missing);
+folders are made as needed. Nothing is ever overwritten.
+
+Two modes, chosen by the agent app (PI_PROVIDER_IS_CLOUD):
+- local model: the whole vault. Reads with the notes reader's key (notes/vaultread.py,
+  ~/.ssh/cardputer-read); writes go to the write-only outbox (~/notes-outbox, or
+  CP0_NOTES_OUTBOX) that `cp0-notes sync` ships, so they work offline.
+- cloud model: Research/ only, enforced on the vault: the key ~/.ssh/cp0_research
+  can only reach cardputer-research there (server side: docs/notes-server.md
+  ), which refuses any other path. Writes go straight to the vault's drop.
+"""
+import base64
+import datetime as dt
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+
+HOME = os.path.expanduser("~")
+APPS = os.environ.get("CP0_APPS") or os.path.join(HOME, "apps")
+CLOUD = os.environ.get("PI_PROVIDER_IS_CLOUD") == "1"
+SCOPE = "Research"
+RESEARCH_KEY = os.path.join(HOME, ".ssh/cp0_research")
+HOST = os.environ.get("CP0_NOTES_READ_HOST") or ""       # user@host of your notes server; unset = no remote notes
+SHORT, FULL = 6000, 40000
+MAX_BODY = 512 << 10
+if CLOUD:                                    # vaultread reads its key from this setting
+    os.environ["CP0_NOTES_READ_KEY"] = RESEARCH_KEY
+sys.path.insert(0, os.path.join(APPS, "notes"))
+import vaultread  # noqa: E402
+
+
+def fail(msg, code=1):
+    print("error: " + msg)
+    return code
+
+
+def ago(t):
+    d = max(0, time.time() - (t or 0))
+    for n, u in ((86400, "d"), (3600, "h"), (60, "m")):
+        if d >= n:
+            return "%d%s ago" % (d // n, u)
+    return "just now"
+
+
+def note_path(p):
+    p = (p or "").strip().strip("/")
+    if not p:
+        raise ValueError("needs a vault path, e.g. %s/topic/note.md" % SCOPE)
+    if not p.lower().endswith(".md"):
+        p += ".md"
+    parts = p.split("/")
+    if any(x in ("", ".", "..") or x.startswith(".") for x in parts) or "\\" in p or len(p) > 300:
+        raise ValueError("bad path %r" % p)
+    if CLOUD and (parts[0] != SCOPE or len(parts) < 2):
+        raise ValueError("on a cloud model only %s/ is reachable (e.g. %s/topic/note.md); other notes need "
+                         "the local model (alt)" % (SCOPE, SCOPE))
+    if parts[0] == "Assistant":
+        raise ValueError("Assistant/ isn't writable")
+    return p
+
+
+def stamp(now):
+    return now.strftime("%Y-%m-%dT%H:%M")
+
+
+def front(now, append):
+    return "---\ncreated: %s\nupdated: %s\norigin: cardputer\n%s---\n" % (
+        stamp(now), stamp(now), "outbox: append\n" if append else "")
+
+
+# ---------------------------------------------------------------- writing
+def _notes_module():
+    """cp0-notes (the notes app) as a module: its outbox, lock and sync kick."""
+    path = os.path.join(APPS, "notes", "cp0-notes")
+    loader = importlib.machinery.SourceFileLoader("cp0_notes", path)
+    spec = importlib.util.spec_from_loader("cp0_notes", loader)
+    mod = importlib.util.module_from_spec(spec)
+    loader.exec_module(mod)
+    return mod
+
+
+def write_outbox(rel, body, heading, append, now):
+    nm = _notes_module()
+    with nm.outbox_lock():
+        path = os.path.join(nm.OUTBOX, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        section = ("## %s\n%s\n" % (heading, body)) if heading else body + "\n"
+        if append and os.path.exists(path):          # not shipped yet: add to what's waiting
+            with open(path) as f:
+                text = f.read()
+            text = nm.bump_updated(text, now).rstrip("\n") + "\n\n" + section
+        elif append:
+            text = front(now, True) + section
+        else:
+            path = nm.unique_path(path)
+            text = front(now, False) + (("# %s\n\n" % heading) if heading else "") + body + "\n"
+        nm._write(path, text)
+    nm.kick_sync()
+    return os.path.relpath(path, nm.OUTBOX), "queued (ships to the vault within a minute when online)"
+
+
+def write_drop(rel, body, heading, append, now):
+    """Cloud turns: one item straight to the vault's drop with the Research key."""
+    if append:
+        text = front(now, True) + (("## %s\n%s\n" % (heading, body)) if heading else body + "\n")
+    else:
+        text = front(now, False) + (("# %s\n\n" % heading) if heading else "") + body + "\n"
+    if not HOST:
+        raise ValueError("no notes server set (NOTES_READ_HOST); nothing was written")
+    iid = "cp0-vault-%s-%s" % (time.strftime("%Y%m%d%H%M%S"), secrets.token_hex(6))
+    batch = json.dumps({"items": [{"id": iid, "path": rel, "data": base64.b64encode(text.encode()).decode()}]})
+    args = ["ssh", "-i", RESEARCH_KEY, "-o", "IdentitiesOnly=yes", "-o", "BatchMode=yes", "-o", "ConnectTimeout=8",
+            "-o", "StrictHostKeyChecking=accept-new", "-T", HOST, "put"]
+    try:
+        r = subprocess.run(args, input=batch.encode(), capture_output=True, timeout=60)
+    except subprocess.TimeoutExpired:
+        raise ValueError("the vault didn't answer in 60 s; nothing was written")
+    try:
+        out = json.loads(r.stdout.decode() or "{}")
+    except ValueError:
+        out = {}
+    if iid in (out.get("ok") or []):
+        return rel, "saved in the vault"
+    why = (out.get("rejected") or {}).get(iid) or (r.stderr.decode(errors="replace").strip().splitlines() or
+                                                   ["no reply (exit %d)" % r.returncode])[-1]
+    raise ValueError("the vault refused it: %s" % why[:160])
+
+
+def do_write(verb, args):
+    path, body, heading = None, None, ""
+    while args:
+        a = args.pop(0)
+        if a == "--body" and args:
+            body = args.pop(0)
+            if body == "-":
+                body = sys.stdin.read(MAX_BODY + 1)
+        elif a == "--body-file" and args:
+            with open(os.path.expanduser(args.pop(0)), encoding="utf-8", errors="replace") as f:
+                body = f.read(MAX_BODY + 1)
+        elif a in ("--heading", "--title") and args:
+            heading = " ".join(args.pop(0).split())
+        elif a.startswith("--"):
+            return fail("unknown option %s" % a, 2)
+        elif path is None:
+            path = a
+        else:
+            return fail("one path; quote it if it has spaces", 2)
+    if body is None:
+        return fail("needs --body TEXT (or --body-file FILE)", 2)
+    if "\\n" in body and "\n" not in body:            # "a\nb" typed inside double quotes in bash
+        body = body.replace("\\n", "\n")
+    body = body.strip("\n")
+    if not body.strip():
+        return fail("empty body", 2)
+    if len(body) > MAX_BODY:
+        return fail("body over %d kB" % (MAX_BODY >> 10), 2)
+    try:
+        rel = note_path(path)
+        now = dt.datetime.now()
+        if CLOUD:
+            where, how = write_drop(rel, body, heading, verb == "append", now)
+        else:
+            where, how = write_outbox(rel, body, heading, verb == "append", now)
+    except (ValueError, OSError) as e:
+        return fail(str(e))
+    print("%s %s: %s" % ("appended to" if verb == "append" else "wrote", where, how))
+    return 0
+
+
+# ---------------------------------------------------------------- reading
+def do_read(verb, argv):
+    full = "--full" in argv
+    argv = [a for a in argv if a != "--full"]
+    arg = " ".join(argv).strip()
+    if verb in ("search", "read", "find") and not arg:
+        return fail("%s needs an argument" % verb, 2)
+    if CLOUD and verb in ("read", "list") and arg and arg.split("/")[0] != SCOPE and \
+            not (verb == "read" and "/" not in arg):
+        return fail("on a cloud model only %s/ is reachable; other notes need the local model (alt)" % SCOPE)
+    v = vaultread.open_vault()
+    try:
+        if verb == "read":
+            path = arg if arg.endswith(".md") else arg + ".md"
+            try:
+                d = v.read(path)
+            except vaultread.VaultError as e:
+                if e.kind != "refused":
+                    raise
+                hits = v.find(arg)                       # a bare name: look it up
+                if len(hits) != 1:
+                    return fail("no single note %r%s" % (arg, (": " + ", ".join(hits[:6])) if hits else ""))
+                d = v.read(hits[0])
+            text = d.get("text") or ""
+            cap = FULL if full else SHORT
+            print("%s (changed %s)\n\n%s" % (d.get("path"), ago(d.get("mtime")), text[:cap]))
+            if len(text) > cap or d.get("truncated"):
+                print("\n[cut at %d of %d chars%s]" % (cap, len(text), "" if full else "; --full for more"))
+        elif verb == "search":
+            d = v.search(arg)
+            hits = d.get("hits") or []
+            for h in hits[:12]:
+                line = " ".join((h.get("line") or "").split())[:140]
+                print("- %s (%s)%s" % (h.get("path"), ago(h.get("mtime")), (": " + line) if line else ""))
+            if not hits:
+                print("no notes mention %r%s" % (arg, " in %s/" % SCOPE if CLOUD else ""))
+            elif len(hits) > 12 or d.get("more"):
+                print("... more; narrow the words")
+        elif verb == "recent":
+            for n in (v.recent().get("notes") or [])[:12]:
+                print("- %s (%s)" % (n.get("path"), ago(n.get("mtime"))))
+        elif verb == "list":
+            d = v.list(arg)
+            print("%s/" % (d.get("path") or "(vault)"))
+            for f in d.get("folders") or []:
+                print("  %s/ (%s)" % (f.get("name"), f.get("n", "?")))
+            for n in (d.get("notes") or [])[:40]:
+                print("  %s (%s)" % (n.get("name"), ago(n.get("mtime"))))
+        elif verb == "find":
+            print("\n".join(v.find(arg)) or "no note named %r" % arg)
+    except vaultread.VaultError as e:
+        return fail("%s (%s)" % (e.msg, e.kind))
+    return 0
+
+
+def main(argv):
+    if not argv or argv[0] in ("-h", "--help", "help"):
+        print(__doc__.strip())
+        return 0
+    verb, rest = argv[0], argv[1:]
+    if verb in ("write", "append", "new"):
+        return do_write("write" if verb == "new" else verb, rest)
+    if verb in ("search", "read", "recent", "list", "find"):
+        return do_read(verb, rest)
+    return fail("unknown command %s (search|read|recent|list|find|append|write)" % verb, 2)
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))

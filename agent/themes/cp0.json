@@ -1,0 +1,25 @@
+{
+  "name": "cp0",
+  "version": "1.0",
+  "colors": {
+    "foreground": "#ffffff",
+    "background": "#000000",
+    "accent": "#ffd60a",
+    "success": "#30d158",
+    "warning": "#ff9f0a",
+    "error": "#ff453a",
+    "muted": "#a0a0a0"
+  },
+  "syntax": {
+    "keyword": "#ffd60a",
+    "string": "#30d158",
+    "number": "#ff9f0a",
+    "comment": "#5a5a5a",
+    "function": "#64d2ff"
+  },
+  "ui": {
+    "border": "#5a5a5a",
+    "selection": "#333333",
+    "cursor": "#ffd60a"
+  }
+}

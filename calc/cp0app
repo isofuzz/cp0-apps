@@ -1,0 +1,5 @@
+name=calc
+label=calc
+kind=python
+folder=tools
+terminal=false

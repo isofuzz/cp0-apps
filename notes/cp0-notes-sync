@@ -1,0 +1,4 @@
+#!/bin/sh
+# cp0-notes-sync: ship ~/notes-outbox to the vault's write-only drop when the mesh
+# is up (systemd user timer, and after every save). Quiet and safe offline.
+exec python3 "$(dirname "$(readlink -f "$0")")/cp0-notes" sync "$@"

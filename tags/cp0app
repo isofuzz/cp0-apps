@@ -1,0 +1,5 @@
+name=tags
+label=tags
+kind=python
+folder=radio/nfc
+terminal=false

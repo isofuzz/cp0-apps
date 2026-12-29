@@ -1,0 +1,5 @@
+name=microscope
+label=microscope
+kind=python
+folder=camera
+terminal=false

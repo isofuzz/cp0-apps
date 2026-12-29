@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-fw: headless flasher CLI (also the firmware agent's tool). JSON / plain text out.
+# Installed as symlinks: ~/.local/bin/cp0-fw and cp0-arduino -> ~/apps/flasher/cp0-fw
+exec python3 "$(dirname "$(readlink -f "$0")")/cli.py" "$@"

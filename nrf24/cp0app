@@ -1,0 +1,5 @@
+name=nrf24
+label=nrf24
+kind=python
+folder=radio/nrf
+terminal=false

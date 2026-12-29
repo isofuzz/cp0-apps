@@ -1,0 +1,5 @@
+name=usbcheck
+label=usbcheck
+kind=python
+folder=hardware
+terminal=false

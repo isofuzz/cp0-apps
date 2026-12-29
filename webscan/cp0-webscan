@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-webscan: headless JSON CLI for the webscan app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/webscan/cp0-webscan ~/.local/bin/cp0-webscan
+exec python3 "$HOME/apps/webscan/cli.py" "$@"

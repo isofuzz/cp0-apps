@@ -1,0 +1,11 @@
+# eviltwin: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.EVILTWIN_SSID]
+about = "Network name the rogue AP broadcasts by default; you can still change it on screen"
+default = "Free WiFi"
+example = "Cafe Guest"
+
+[settings.EVILTWIN_IFACE]
+about = "Wi-Fi interface to bring the rogue AP up on, or auto to pick a spare adapter"
+default = "auto"
+example = "wlan1"

@@ -1,0 +1,19 @@
+# jukebox: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.MUSIC_URL]
+about = "Your Subsonic or Navidrome server address"
+example = "https://music.example.com"
+
+[settings.MUSIC_VERIFY_TLS]
+about = "0 skips TLS certificate checks, for a server with a self-signed certificate"
+default = "1"
+choices = ["0", "1"]
+
+[secrets.NAVIDROME_USER]
+about = "Music server user name"
+
+[secrets.NAVIDROME_PASS]
+about = "Music server password"
+
+[secrets.NAVIDROME_URL]
+about = "Older place for the server address, still read when MUSIC_URL is unset; use MUSIC_URL instead"

@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-tags: headless JSON CLI for the tags app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/nfc/cp0-tags ~/.local/bin/cp0-nfc
+exec python3 "$HOME/apps/nfc/cli.py" "$@"

@@ -1,0 +1,11 @@
+# weather: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+# Where you are comes from LOCATION (sdk/settings.toml).
+
+[settings.WEATHER_API]
+about = "Forecast API base address; the default is the US National Weather Service, which needs no key"
+default = "https://api.weather.gov"
+example = "https://weather.example.com"
+
+[settings.WEATHER_HOME]
+about = "Older name for LOCATION, still read when LOCATION is unset; use LOCATION instead"
+example = "51.5074,-0.1278"

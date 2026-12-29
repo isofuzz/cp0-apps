@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# JSON CLI for the todo app. Install: ln -sf ~/apps/todo/cp0-todo ~/.local/bin/cp0-todo
+exec python3 "$HOME/apps/todo/cli.py" "$@"

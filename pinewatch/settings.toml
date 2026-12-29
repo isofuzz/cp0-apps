@@ -1,0 +1,11 @@
+# pinewatch: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.PINEAP_IFACE]
+about = "Interface used to listen for rogue-AP beacons, or auto for the built-in radio"
+default = "auto"
+example = "wlan0"
+
+[settings.PINEAP_MIN]
+about = "Distinct unrelated SSIDs from one radio before it is flagged as a PineAP/karma AP"
+default = "5"
+example = "8"

@@ -1,0 +1,12 @@
+# alerts: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.ALERTS_URL]
+about = "Your ntfy server address"
+example = "https://ntfy.example.com"
+
+[settings.ALERTS_TOPIC]
+about = "The ntfy topic to read"
+default = "alerts"
+
+[secrets.ntfy-token]
+about = "ntfy access token, sent as a Bearer token (file ~/.config/cp0/tokens/ntfy-token)"

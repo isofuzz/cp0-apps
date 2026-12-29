@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# cp0-gadget: headless CLI for the gadget app. Runs usbctl.py via sudo.
+exec python3 "$(dirname "$(readlink -f "$0")")/cli.py" "$@"

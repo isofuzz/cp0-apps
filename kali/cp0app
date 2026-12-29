@@ -1,0 +1,5 @@
+name=kali
+label=kali
+kind=python
+folder=net
+terminal=false

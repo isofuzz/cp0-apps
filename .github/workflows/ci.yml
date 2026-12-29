@@ -1,0 +1,18 @@
+# Runs on every push and pull request: leak scan, compile, every app's headless selftest.
+# Device-only selftests (need a USB gadget controller, findmnt on the card, pygame) are skipped.
+name: check
+on: [push, pull_request]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    # Python from the image, not actions/setup-python: on the vault runner its download of 3.13 fails or hangs
+    # (GitHub API through the shared VPN exit), which kept every run red and blocked the runner (2026-12-28).
+    container: { image: "python:3.13-trixie" }   # Debian 13 ships 3.13; image has git for checkout + check.sh
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with: { submodules: recursive }
+      - run: pip install pillow numpy
+      - name: leak scan + compile + selftests
+        env: { SKIP: "diskwriter visuals gadget" }
+        run: tools/check.sh

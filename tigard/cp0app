@@ -1,0 +1,5 @@
+name=tigard
+label=tigard
+kind=python
+folder=hardware
+terminal=false

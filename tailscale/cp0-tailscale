@@ -1,0 +1,96 @@
+#!/usr/bin/env python3
+"""Tailscale status and on/off toggle for the CardputerZero launcher terminal (45x10).
+
+Shows the connection state, this device's IP and which peers are online.
+Keys: [u]p  [d]own  [r]efresh  [q]uit   (needs `tailscale set --operator=$USER`)
+
+To use a self-hosted control server (e.g. Headscale), set TAILSCALE_LOGIN_SERVER
+in ~/.config/cp0/settings or as the env var CP0_TAILSCALE_LOGIN_SERVER. If it is
+unset, `up` uses Tailscale's own control server.
+"""
+import json
+import os
+import subprocess
+
+
+def setting(name):
+    """Same lookup as cp0.setting(). This script can be installed without the SDK,
+    so without cp0conf it reads the same files itself."""
+    try:
+        import cp0conf
+        return cp0conf.setting(name)
+    except ImportError:
+        pass
+    import glob
+    env = os.environ.get("CP0_" + name)
+    if env:
+        return env
+    conf = os.path.expanduser(os.environ.get("CP0_CONF_DIR", "~/.config/cp0"))   # same lookup as cp0conf
+    for path in [os.path.join(conf, "settings")] + sorted(glob.glob(os.path.join(conf, "settings.d", "*.conf"))):
+        try:
+            with open(path, encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    k, _, v = line.strip().partition("=")
+                    v = v.strip()
+                    if len(v) >= 2 and v[0] == v[-1] and v[0] in "'\"":
+                        v = v[1:-1].strip()
+                    if k.strip() == name and v:
+                        return v
+        except OSError:
+            pass
+    return None
+
+LOGIN_SERVER = setting("TAILSCALE_LOGIN_SERVER")
+
+
+def ts(*args, timeout=15):
+    return subprocess.run(["tailscale", *args], capture_output=True, text=True, timeout=timeout)
+
+
+def status():
+    try:
+        out = ts("status", "--json")
+        return json.loads(out.stdout) if out.stdout else {}
+    except (subprocess.SubprocessError, json.JSONDecodeError, FileNotFoundError):
+        return {}
+
+
+def show():
+    st = status()
+    state = st.get("BackendState", "unknown")
+    me = st.get("Self") or {}
+    ips = [ip for ip in (me.get("TailscaleIPs") or []) if "." in ip]
+    print("\033[2J\033[H", end="")
+    print("tailscale")
+    print(f"{'up' if state == 'Running' else state.lower()} · {ips[0] if ips else '-'} · {me.get('HostName', '')}")
+    print()
+    peers = sorted((st.get("Peer") or {}).values(), key=lambda p: p.get("HostName", ""))
+    online = [p.get("DNSName", "").split(".")[0] or p.get("HostName", "?") for p in peers if p.get("Online")]
+    offline = [p.get("DNSName", "").split(".")[0] or p.get("HostName", "?") for p in peers if not p.get("Online")]
+    print("online  " + (" ".join(online) if online else "-"))
+    print("offline " + (" ".join(offline) if offline else "-"))
+    print()
+    print("[u]p  [d]own  [r]efresh  [q]uit")
+
+
+def main():
+    while True:
+        show()
+        try:
+            key = input("> ").strip().lower()[:1]
+        except (EOFError, KeyboardInterrupt):
+            return
+        if key == "q":
+            return
+        if key == "u":
+            print("connecting ...")
+            args = ["up", "--accept-dns=true"]
+            if LOGIN_SERVER:
+                args.insert(1, f"--login-server={LOGIN_SERVER}")
+            ts(*args, timeout=40)
+        elif key == "d":
+            ts("down")
+
+
+if __name__ == "__main__":
+    main()

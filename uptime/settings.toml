@@ -1,0 +1,28 @@
+# pulse: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.PULSE_HOSTS]
+about = "Tailnet machines to show, as a comma list of label=machine name (or just the name)"
+example = "nas=nas-01,router"
+
+[settings.PULSE_SERVICES]
+about = "Services to probe, as a comma list of label=host[:port] or label=https://host[:port]/"
+example = "web=https://www.example.com,ssh=192.168.1.10:22"
+
+[settings.PULSE_METRICS_URL]
+about = "Grafana address, for CPU, memory and disk figures per host"
+example = "https://grafana.example.com"
+
+[settings.PULSE_METRICS_DS]
+about = "uid of the Prometheus datasource in Grafana"
+example = "prometheus-main"
+
+[settings.PULSE_METRICS_HOSTS]
+about = "Which pulse hosts have node_exporter data, as a comma list of label=instance (or just label when they match)"
+example = "nas=nas-01:9100,router"
+
+[settings.PULSE_GRAFANA_TOKEN_FILE]
+about = "File holding the Grafana token, if you keep it outside the GRAFANA_TOKEN secret"
+example = "~/.config/cp0/tokens/grafana-token"
+
+[secrets.GRAFANA_TOKEN]
+about = "Grafana service account token with viewer access"

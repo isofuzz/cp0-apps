@@ -1,0 +1,6 @@
+# map: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.APRS_MHZ]
+about = "APRS frequency in MHz for the stations layer; 144.800 in Europe"
+default = "144.390"
+example = "144.800"

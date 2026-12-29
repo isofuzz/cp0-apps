@@ -1,0 +1,2 @@
+# compiled solver binary -- built on the target (cc -O2 -o nested_solver *.c)
+nested_solver

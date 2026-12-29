@@ -1,0 +1,468 @@
+#!/usr/bin/env python3
+"""cp0-wiki: offline reference reader for the CardputerZero.
+
+Reads Kiwix ZIM files (Wikipedia, Wikivoyage, medical guides, iFixit) without a
+network. The reading logic is in wiki.py; this file is the terminal UI, the
+JSON commands and a selftest.
+
+Interactive (from the launcher):   cp0-wiki
+Headless:                          cp0-wiki selftest     # checks, no terminal needed
+
+The UI is line-based: a menu, a ZIM picker, a search prompt, a results list
+with reverse-video selection, and a pager. It clears the screen and prints from
+the top without positioning the cursor or assuming a row count, so it looks the
+same on the device's ~40x9 built-in terminal as over ssh.
+
+Keys (the same as cp0-notes):
+  menu     s search   z choose set   ? help   q/esc quit
+  list     up/down (f/x) move   enter open   / new search   esc/left back   q quit
+  pager    up/down (f/x) line   space page   esc/q/left back
+
+Headless JSON, for scripts and the on-device agent:
+  cp0-wiki find QUERY [--set ID] [--n 8]   search; prints JSON [{id,title,set}]
+  cp0-wiki read ID [--chars 4000]          one article as JSON {id,title,text}
+  cp0-wiki sets                            installed books as JSON [{id,title,articles}]
+"""
+import json
+import os
+import sys
+
+HERE = os.path.dirname(os.path.realpath(__file__))
+sys.path.insert(0, HERE)
+import wiki  # noqa: E402
+
+ESC = "\x1b"
+CLEAR = ESC + "[2J" + ESC + "[H"
+REV = ESC + "[7m"
+OFF = ESC + "[0m"
+
+
+# ---------------------------------------------------------------- terminal io
+
+def term_size():
+    import shutil
+    c, r = shutil.get_terminal_size((40, 12))
+    return max(20, c), max(6, r)
+
+
+def getkey():
+    """One raw keypress. Falls back to a plain read when stdin is not a terminal."""
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    try:
+        old = termios.tcgetattr(fd)
+    except (termios.error, ValueError):
+        return sys.stdin.read(1) or "q"
+    try:
+        tty.setraw(fd)
+        return os.read(fd, 1).decode(errors="replace")
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def readkey():
+    """Like getkey(), but also returns 'up', 'down', 'left', 'right' and 'esc'."""
+    import select
+    import termios
+    import tty
+    fd = sys.stdin.fileno()
+    try:
+        old = termios.tcgetattr(fd)
+    except (termios.error, ValueError):
+        return sys.stdin.read(1) or "q"
+    try:
+        tty.setraw(fd)
+        ch = os.read(fd, 1).decode(errors="replace")
+        if ch == "\x1b":
+            if not select.select([fd], [], [], 0.05)[0]:
+                return "esc"
+            seq = os.read(fd, 1).decode(errors="replace")       # '[' or 'O'
+            while select.select([fd], [], [], 0.01)[0] and len(seq) < 6:
+                c = os.read(fd, 1).decode(errors="replace")
+                seq += c
+                if c.isalpha() or c == "~":
+                    break
+            return {"[A": "up", "[B": "down", "[C": "right", "[D": "left"}.get(seq[:2], "")
+        return ch
+    finally:
+        termios.tcsetattr(fd, termios.TCSADRAIN, old)
+
+
+def _rule(cols):
+    return "─" * min(cols - 1, 44)
+
+
+# ---------------------------------------------------------------- list picker
+
+def pick(title, items, sel=0):
+    """List picker with reverse-video selection. Returns the index, None
+    (back), 'quit' or 'search'."""
+    top = 0
+    while True:
+        cols, rows = term_size()
+        view = max(1, rows - 2)
+        sel = max(0, min(sel, len(items) - 1)) if items else 0
+        top = min(max(top, sel - view + 1), sel)
+        sys.stdout.write(CLEAR)
+        right = "  %d/%d" % (sel + 1, len(items)) if items else ""
+        print((title + right)[:cols - 1])
+        out = []
+        if items:
+            for i in range(top, min(len(items), top + view)):
+                row = (" " + items[i])[:cols - 1]
+                out.append((REV + row + OFF) if i == sel else row)
+        else:
+            out.append(" (nothing here)")
+        print("\n".join(out), end="", flush=True)
+        k = readkey()
+        if k in ("q", "\x03"):
+            return "quit"
+        if k in ("esc", "\x7f", "\x08", "left"):
+            return None
+        if k in ("\r", "\n", "right") and items:
+            return sel
+        if k == "/":
+            return "search"
+        if k in ("down", "x", "j"):
+            sel += 1
+        elif k in ("up", "f", "k"):
+            sel -= 1
+
+
+# ---------------------------------------------------------------- pager
+
+def pager(title, text):
+    """Read-only article view. up/down (f/x) scroll, space pages, esc or q goes back."""
+    import textwrap
+    name = (title or "article").strip()
+    top = 0
+    while True:
+        cols, rows = term_size()
+        view = max(1, rows - 2)
+        lines = []
+        for para in text.splitlines():
+            lines.extend(textwrap.wrap(para, cols - 1) or [""])
+        if not lines:
+            lines = ["(empty)"]
+        top = max(0, min(top, max(0, len(lines) - view)))
+        pct = min(100, 100 * (top + view) // max(1, len(lines)))
+        sys.stdout.write(CLEAR)
+        print(("%s  %d%%" % (name, pct))[:cols - 1])
+        print("\n".join(lines[top:top + view]), end="", flush=True)
+        k = readkey()
+        if k in ("esc", "q", "\x7f", "\x08", "left", "\x03"):
+            return
+        if k in ("down", "x", "j", "\r", "\n"):
+            top += 1
+        elif k in ("up", "f", "k"):
+            top -= 1
+        elif k in (" ", "right"):
+            top += view
+
+
+# ---------------------------------------------------------------- prompt
+
+def prompt(head, label="search"):
+    try:
+        import readline  # noqa: F401  (line editing / backspace for input())
+    except ImportError:
+        pass
+    cols, _ = term_size()
+    sys.stdout.write(CLEAR)
+    print(head[:cols - 1])
+    print(_rule(cols))
+    try:
+        return input(" %s: " % label).strip()
+    except (EOFError, KeyboardInterrupt):
+        return ""
+
+
+# ---------------------------------------------------------------- flows
+
+def results_view(query, zim, hits):
+    """List hits and open the chosen one in the pager. Returns 'quit', 'search'
+    or None (back to the menu)."""
+    names = []
+    for h in hits:
+        t = h["title"]
+        if h.get("snippet"):
+            t += "  · " + h["snippet"]
+        names.append(t)
+    sel = 0
+    while True:
+        head = "'%s'  %d hits" % (query, len(hits))
+        i = pick(head, names, sel)
+        if i == "quit":
+            return "quit"
+        if i == "search":
+            return "search"
+        if i is None:
+            return None
+        sel = i
+        sys.stdout.write(CLEAR)
+        print("loading...", flush=True)
+        text = wiki.article(hits[i]["id"])
+        pager(hits[i]["title"], text)
+
+
+def search_flow(zim):
+    """Ask for a query, search `zim` (a dict, or None for all sets) and show the
+    results. Returns 'quit' or None."""
+    zim_id = zim["id"] if zim else None
+    scope = zim["title"] if zim else "all sets"
+    while True:
+        q = prompt("search  ·  " + scope)
+        if not q:
+            return None
+        sys.stdout.write(CLEAR)
+        print("searching...", flush=True)
+        hits = wiki.search(q, zim_id)
+        if not hits:
+            r = pick("'%s'  no hits" % q, [], 0)
+            if r == "quit":
+                return "quit"
+            if r == "search":
+                continue
+            return None
+        r = results_view(q, zim, hits)
+        if r == "quit":
+            return "quit"
+        if r == "search":
+            continue
+        return None
+
+
+def choose_set(current):
+    """Pick the current ZIM. Returns a zim dict, or `current` if cancelled."""
+    zims = wiki.list_zims()
+    items = ["all sets"] + ["%s  (%s)" % (z["title"], z["name"]) for z in zims]
+    sel = 0
+    i = pick("choose set", items, sel)
+    if i in (None, "quit", "search"):
+        return current
+    return None if i == 0 else zims[i - 1]
+
+
+# ---------------------------------------------------------------- menu
+
+def menu_screen(st, zim, msg):
+    cols, _ = term_size()
+    w = min(cols - 1, 44)
+    sys.stdout.write(CLEAR)
+    tag = "sample" if st["sample"] else st["backend"]
+    print(("wiki   %s · %d set%s" % (tag, st["zims"], "" if st["zims"] == 1 else "s"))[:w])
+    print(_rule(cols))
+    print("  s  search     z  choose set")
+    print("  ?  help       q  quit")
+    print(_rule(cols))
+    foot = " set: " + (zim["title"] if zim else "all sets")
+    print(foot[:w])
+    if msg:
+        print((" " + msg)[:w])
+    sys.stdout.flush()
+
+
+def help_screen():
+    text = ("menu\n"
+            "  s  search the current set\n"
+            "  z  choose which set to read\n"
+            "  q  quit (esc also quits here)\n\n"
+            "list / results\n"
+            "  up down (or f x)  move\n"
+            "  enter / right     open article\n"
+            "  /                 new search\n"
+            "  esc / left        back\n"
+            "  q                 quit\n\n"
+            "pager (reading)\n"
+            "  up down (or f x)  scroll a line (enter too)\n"
+            "  space / right     page down\n"
+            "  esc / q / left / del  back\n\n"
+            "wiki: offline reference reader. Reads Kiwix ZIM books, no network "
+            "needed. Put .zim files in ~/kiwix. See the README.")
+    pager("help", text)
+
+
+def interactive():
+    zim = None  # None searches every set
+    zims = wiki.list_zims()
+    if zims:
+        zim = zims[0]
+    msg = ""
+    while True:
+        st = wiki.status()
+        menu_screen(st, zim, msg)
+        msg = ""
+        key = getkey()
+        if key in ("q", "\x1b", "\x03", "\x04"):
+            sys.stdout.write(CLEAR)
+            sys.stdout.flush()
+            return
+        if key == "s":
+            if search_flow(zim) == "quit":
+                sys.stdout.write(CLEAR)
+                sys.stdout.flush()
+                return
+        elif key == "z":
+            zim = choose_set(zim)
+        elif key == "?":
+            help_screen()
+
+
+# ---------------------------------------------------------------- selftest
+
+def _selftest():
+    """Checks the reader against the bundled sample set. Needs no terminal,
+    network, ZIM or kiwix tools."""
+    os.environ["CP0_FAKE"] = "1"  # use the sample backend
+
+    # strip_html removes tags and script/style content and keeps the title
+    text, title = wiki.strip_html_title(
+        "<html><head><title>T</title><style>x{}</style></head><body>"
+        "<script>evil()</script><h1>Head</h1><p>Hello <b>world</b></p>"
+        "<ul><li>one</li><li>two</li></ul></body></html>")
+    assert title == "T", title
+    assert "Hello world" in text, text
+    assert "Head" in text, text
+    assert "- one" in text and "- two" in text, text
+    assert "<" not in text and "evil" not in text and "x{}" not in text, text
+
+    # already-plain text passes through
+    assert wiki.strip_html("just text") == "just text"
+
+    # the sample book is listed with its article count
+    zims = wiki.list_zims()
+    assert len(zims) == 1 and zims[0]["id"] == "sample", zims
+    assert zims[0]["articles"] >= 5, zims
+
+    # a term that has to match, so an empty result means search is broken
+    hits = wiki.search("water")
+    assert hits, "search('water') returned nothing"
+    assert any("water" in h["title"].lower() for h in hits), hits
+
+    # case-insensitive
+    assert wiki.search("WATER"), "search is not case-insensitive"
+
+    # 'tourniquet' only appears in article bodies, not titles
+    body_hits = wiki.search("tourniquet")
+    assert body_hits, "full-text (body) search failed"
+
+    # no match and an empty query both return []
+    assert wiki.search("zzzznotathing") == []
+    assert wiki.search("") == [] and wiki.search("   ") == []
+
+    # article text has content and no HTML
+    water = next(h for h in hits if "water" in h["title"].lower())
+    art = wiki.article(water["id"])
+    assert "boil" in art.lower() or "rolling boil" in art.lower(), art[:200]
+    assert "<p>" not in art and "<script" not in art and "<h1" not in art, art[:200]
+    assert "trackPageView" not in art, "script body leaked into article"
+
+    # a bare slug works as an id
+    assert "boil" in wiki.article("water-purification").lower()
+
+    # a missing article returns a message instead of raising
+    assert "no such article" in wiki.article("sample\x1fnope").lower()
+
+    # an installed archive that won't open is skipped; none usable -> the sample
+    import sys as _sys
+    import tempfile
+    import types
+    saved = (wiki.ZIM_DIRS, wiki._have_libzim, _sys.modules.get("libzim"),
+             _sys.modules.get("libzim.reader"), os.environ.pop("CP0_FAKE"))
+
+    def _bad_archive(path):
+        raise RuntimeError("not a zim")
+    fake = types.ModuleType("libzim.reader")
+    fake.Archive = _bad_archive
+    pkg = types.ModuleType("libzim")
+    pkg.reader = fake
+    try:
+        with tempfile.TemporaryDirectory() as d:
+            with open(os.path.join(d, "broken.zim"), "wb") as f:
+                f.write(b"junk")
+            wiki.ZIM_DIRS, wiki._have_libzim = [d], (lambda: True)
+            _sys.modules["libzim"], _sys.modules["libzim.reader"] = pkg, fake
+            wiki._READABLE.clear()
+            assert wiki.backend_name() == "sample", wiki.backend_name()
+            assert [z["id"] for z in wiki.list_zims()] == ["sample"], wiki.list_zims()
+            assert wiki.search("water"), "sample fallback search works"
+    finally:
+        wiki.ZIM_DIRS, wiki._have_libzim = saved[0], saved[1]
+        for name, mod in (("libzim", saved[2]), ("libzim.reader", saved[3])):
+            if mod is None:
+                _sys.modules.pop(name, None)
+            else:
+                _sys.modules[name] = mod
+        os.environ["CP0_FAKE"] = saved[4]
+        wiki._READABLE.clear()
+
+    print("cp0-wiki selftest: OK  (%d sample articles, backend=%s)"
+          % (zims[0]["articles"], wiki.backend_name()))
+
+
+# ---------------------------------------------------------------- headless json
+
+def _opt(args, name, default=None):
+    """Pull `--name value` out of a token list, returning (value, rest)."""
+    if name in args:
+        i = args.index(name)
+        return (args[i + 1] if i + 1 < len(args) else default,
+                args[:i] + args[i + 2:])
+    return default, args
+
+
+def _emit(obj):
+    json.dump(obj, sys.stdout, ensure_ascii=False)
+    sys.stdout.write("\n")
+
+
+def cmd_find(args):
+    zim, args = _opt(args, "--set")
+    n, args = _opt(args, "--n", "8")
+    query = " ".join(args).strip()
+    if not query:
+        _emit({"error": "usage: cp0-wiki find QUERY [--set ID] [--n 8]"})
+        return 2
+    hits = wiki.search(query, zim, int(n))
+    _emit([{"id": h["id"], "title": h["title"], "set": h["zim"]} for h in hits])
+    return 0
+
+
+def cmd_read(args):
+    chars, args = _opt(args, "--chars", "4000")
+    entry_id = " ".join(args).strip()
+    if not entry_id:
+        _emit({"error": "usage: cp0-wiki read ID [--chars N]  (ID from `find`)"})
+        return 2
+    text = wiki.article(entry_id)
+    chars = int(chars)
+    clipped = len(text) > chars
+    title = text.split("\n", 1)[0].strip()
+    _emit({"id": entry_id, "title": title,
+           "text": text[:chars], "clipped": clipped})
+    return 0
+
+
+def cmd_sets(_args):
+    _emit([{"id": z["id"], "title": z["title"], "articles": z["articles"]}
+           for z in wiki.list_zims()])
+    return 0
+
+
+# ---------------------------------------------------------------- entry
+
+def main():
+    if len(sys.argv) > 1 and sys.argv[1] == "selftest":
+        return _selftest()
+    cmds = {"find": cmd_find, "read": cmd_read, "sets": cmd_sets}
+    if len(sys.argv) > 1 and sys.argv[1] in cmds:
+        return cmds[sys.argv[1]](sys.argv[2:])
+    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help", "help"):
+        print(__doc__)
+        return
+    interactive()
+
+
+if __name__ == "__main__":
+    main()

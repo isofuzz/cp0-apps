@@ -1,0 +1,5 @@
+name=nearby
+label=nearby
+kind=python
+folder=radio/bluetooth
+terminal=false

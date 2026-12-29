@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-visuals: headless CLI for the visuals app. JSON out.
+# Installed as a symlink: ~/.local/bin/cp0-visuals -> ~/apps/screen/cp0-screen
+exec python3 "$(dirname "$(readlink -f "$0")")/cli.py" "$@"

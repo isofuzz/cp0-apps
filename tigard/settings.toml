@@ -1,0 +1,29 @@
+# tigard: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.TIGARD_FTDI_URL]
+about = "pyftdi URL of the Tigard's SPI/I2C/JTAG port, if yours enumerates differently"
+default = "ftdi://ftdi:2232h/2"
+
+[settings.TIGARD_BAUD]
+about = "UART baud rate picked first in the baud menu; unset picks auto-detect"
+example = "115200"
+
+[settings.TIGARD_I2C_HZ]
+about = "I2C bus speed in Hz"
+default = "100000"
+
+[settings.TIGARD_SPI_DIVISOR]
+about = "flashrom SPI clock divisor, even, 2 or more (4 is 15 MHz); higher is slower and more forgiving of long wires"
+default = "4"
+
+[settings.TIGARD_JTAG_KHZ]
+about = "JTAG clock in kHz"
+default = "1000"
+
+[settings.TIGARD_WATCH_RATE]
+about = "Sample rate in Hz for watch mode"
+default = "8000000"
+
+[settings.TIGARD_WATCH_SAMPLES]
+about = "Samples per capture in watch mode"
+default = "4000000"

@@ -1,0 +1,73 @@
+# agents: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+# Models, voice and build hosts live in ~/.config/cp0/agent-providers.toml; their simple overrides
+# (AGENT_MODELS, AGENT_STT_URL, VOICE_URL, ...) are shared and declared in sdk/settings.toml.
+
+[settings.SEARXNG_URL]
+about = "Your SearXNG search server, for the agent's web search"
+default = "http://localhost:8080"
+example = "https://search.example.com"
+
+[settings.HOME_URL]
+about = "Home Assistant address, for the agent's Home Assistant skill"
+example = "https://ha.example.com"
+
+[settings.HOME_LAN_URL]
+about = "Faster Home Assistant address on your home Wi-Fi, tried second; optional"
+example = "http://192.168.1.10:8123"
+
+[settings.NOTES_READ_HOST]
+about = "user@host of your notes server, so the agent can search your notes; unset means no remote notes (environment only, CP0_NOTES_READ_HOST)"
+example = "notes@192.168.1.10"
+
+[settings.AGENT_MODE]
+about = "Input mode the app starts in until you switch it"
+default = "type"
+choices = ["type", "dictate", "talk"]
+
+[settings.AGENT_SPEAK]
+about = "When answers are read aloud: off, auto (answers to spoken questions), or always"
+default = "off"
+choices = ["off", "auto", "always"]
+
+[settings.AGENT_HANDS_FREE]
+about = "1 keeps the mic open in talk mode so you don't hold space"
+choices = ["0", "1"]
+
+[settings.AGENT_TALK_FOLLOWUP]
+about = "1 listens a few more seconds for a follow-up after a spoken answer"
+default = "0"
+choices = ["0", "1"]
+
+[settings.AGENT_LOOK_EARLY]
+about = "0 stops talk mode from opening the camera while you speak, in case you ask about what it sees"
+default = "1"
+choices = ["0", "1"]
+
+[settings.AGENT_MAX_TIME]
+about = "Seconds an agent turn may run before it stops at the next step"
+default = "300"
+
+[settings.AGENT_MAX_STEPS]
+about = "Tool calls allowed in one turn"
+default = "25"
+
+[settings.AGENT_TALK_SILENCE]
+about = "Seconds of quiet that end a talk take; 0 means only space ends it"
+default = "0"
+example = "1.5"
+
+[settings.AGENT_HF_SILENCE]
+about = "Seconds of quiet that end a hands-free take"
+default = "0.9"
+
+[secrets.ha-token]
+about = "Home Assistant long-lived access token (file ~/.config/cp0/tokens/ha-token): in Home Assistant, your profile > Security"
+
+[settings.AGENT_HANDS_FREE_BT]
+about = "Hands-free talk may listen through a Bluetooth headset (keeps it in the 8 kHz call profile while listening)"
+default = "0"
+choices = ["0", "1"]
+
+[settings.AGENT_USER_NOTES]
+about = "Path of your agent notes file (APPEND_USER.md), e.g. in a private profile repo; unset = the catalog's blank template. Edits commit in the repo that holds it"
+example = "~/site/agents/APPEND_USER.md"

@@ -1,0 +1,11 @@
+# nrf52840: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.NRF52840_BOARD]
+about = "Which nRF52840 dongle you have; picks the bootloader and firmware assets"
+default = "pca10059"
+choices = ["pca10059", "makerdiary", "april"]
+
+[settings.NRF52840_FLASH]
+about = "Flashing method; unset follows the board (DFU for pca10059, UF2 for the others)"
+example = "dfu"
+choices = ["dfu", "uf2"]

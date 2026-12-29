@@ -1,0 +1,23 @@
+# wardrive: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.WARDRIVE_EXPORT_DIR]
+about = "Folder where a note and map of each finished run are written, for example a notes outbox"
+example = "~/notes-outbox/wardrive"
+
+[settings.WARDRIVE_UNITS]
+about = "Distance units on screen"
+default = "metric"
+choices = ["metric", "imperial"]
+
+[settings.WARDRIVE_BLE]
+about = "0 turns off Bluetooth logging"
+default = "1"
+choices = ["0", "1"]
+
+[settings.WARDRIVE_ALERT_SOUND]
+about = "0 silences the beep when a watchlist network shows up"
+default = "1"
+choices = ["0", "1"]
+
+[secrets.wigle]
+about = "WiGLE API name and token as name:token, for uploading runs: on wigle.net, Account > API Token"

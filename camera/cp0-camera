@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-camera: headless JSON CLI for the camera app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/camera/cp0-camera ~/.local/bin/cp0-camera
+exec python3 "$HOME/apps/camera/cli.py" "$@"

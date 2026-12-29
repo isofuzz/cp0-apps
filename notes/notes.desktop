@@ -1,0 +1,5 @@
+[Desktop Entry]
+Name=notes
+Exec=@HOME@/.local/bin/cp0-notes
+Terminal=false
+Type=Application

@@ -1,0 +1,558 @@
+#!/usr/bin/env python3
+"""ha: a small Home Assistant CLI for the pi agent (and for humans).
+
+  ha ls [WORDS...] [--all]        entities: name: state (entity_id, area)
+  ha areas                        the rooms
+  ha get TARGET                   one entity's state and useful details
+  ha on|off|toggle TARGET [--all] [--yes]
+  ha set TARGET VALUE             brightness %, number, humidity, temp, volume, mode...
+  ha set TARGET ATTR VALUE        e.g. ha set <room> light color red
+  ha call DOMAIN.SERVICE [TARGET] [key=value ...] [--yes]
+  ha say "TEXT"                   hand a sentence to HA's own assistant
+
+TARGET is an entity_id (several allowed) or words matching the name, area or
+id ("<room> lamp"). Ambiguous words list the candidates and exit 2.
+Locks, alarms, covers, valves, sirens and anything named garage/gate need
+--yes (exit 3 without it): ask the user first.
+
+Config: HOME_URL (and optional HOME_LAN_URL fallback) from the environment as
+CP0_HOME_URL or from ~/.config/cp0/settings. Token: ~/.config/cp0/tokens/ha-token
+(a long-lived access token). The token is only ever put in a request header;
+it is never printed. Stdlib only; areas come over the websocket when the
+`websockets` package is installed (cached for an hour), otherwise no areas.
+"""
+import json
+import os
+import re
+import ssl
+import sys
+import time
+import urllib.error
+import urllib.request
+
+TOKEN_PATH = next((p for p in map(os.path.expanduser, ("~/.config/cp0/tokens/ha-token", "~/.config/homelab/ha-token"))
+                   if os.path.exists(p)), os.path.expanduser("~/.config/cp0/tokens/ha-token"))
+CACHE = os.path.expanduser("~/.cache/cp0-ha/registry.json")
+CACHE_TTL = 3600
+
+# Not shown by `ls` unless --all (noise for a 40-column screen).
+QUIET_DOMAINS = {"update", "event", "button", "tts", "stt", "conversation", "zone", "sun", "notify",
+                 "wake_word", "assist_satellite", "image", "device_tracker", "ai_task"}
+# Need --yes: the agent must ask the user before touching these.
+RISKY_DOMAINS = {"lock", "alarm_control_panel", "cover", "valve", "siren"}
+RISKY_WORDS = re.compile(r"garage|gate|door lock|deadbolt|alarm", re.I)
+STOP = {"the", "a", "an", "my", "in", "on", "of", "please", "turn", "switch", "set", "to", "at", "is", "are",
+        "what", "whats", "how", "much", "room"}
+LIGHTISH = {"light", "lights", "lamp", "lamps"}
+
+
+def die(msg, code=1):
+    print(msg)
+    sys.exit(code)
+
+
+# ------------------------------------------------------------------ config + http
+def setting(name):
+    """A cp0 setting (env CP0_NAME, ~/.config/cp0/settings, settings.d/); see cp0conf."""
+    try:
+        import cp0conf
+    except ImportError:                     # SDK not installed: env only
+        return os.environ.get("CP0_" + name)
+    return cp0conf.setting(name)
+
+
+HOSTS = [u.rstrip("/") for u in (setting("HOME_URL"), setting("HOME_LAN_URL")) if u]
+
+
+def _token():
+    try:
+        with open(TOKEN_PATH) as f:
+            return f.read().strip()
+    except OSError:
+        die("no Home Assistant token at %s" % TOKEN_PATH)
+
+
+def _ctx():
+    # home servers often use a private CA; the home app does the same.
+    c = ssl.create_default_context()
+    c.check_hostname = False
+    c.verify_mode = ssl.CERT_NONE
+    return c
+
+
+_good_host = None
+
+
+def api(path, payload=None, timeout=8):
+    """One REST call, trying HOME_URL then HOME_LAN_URL. Returns parsed JSON."""
+    global _good_host
+    if not HOSTS:
+        die("HOME_URL is not set (add HOME_URL=... to ~/.config/cp0/settings)")
+    tok = _token()
+    body = json.dumps(payload).encode() if payload is not None else None
+    last = None
+    for base in ([_good_host] if _good_host else []) + [h for h in HOSTS if h != _good_host]:
+        req = urllib.request.Request(base + path, data=body, method="POST" if body is not None else "GET")
+        req.add_header("Authorization", "Bearer " + tok)
+        req.add_header("Content-Type", "application/json")
+        try:
+            with urllib.request.urlopen(req, timeout=timeout,
+                                        context=_ctx() if base.startswith("https") else None) as r:
+                _good_host = base
+                raw = r.read()
+                return json.loads(raw) if raw else {}
+        except urllib.error.HTTPError as e:
+            if e.code in (401, 403):
+                die("Home Assistant refused the token (%d)" % e.code)
+            if e.code == 400:
+                try:
+                    detail = json.loads(e.read()).get("message", "")
+                except Exception:  # noqa: BLE001
+                    detail = ""
+                die("Home Assistant said no: %s" % (detail or "bad request"))
+            if e.code == 404:
+                die("not found in Home Assistant")
+            last = "HTTP %d" % e.code
+        except Exception as e:  # noqa: BLE001
+            last = type(e).__name__
+    die("Home Assistant unreachable (%s)" % last)
+
+
+# ------------------------------------------------------------------ registry (areas)
+def _ws_registry():
+    """{entity_id: {"area": name|None, "cat": bool, "hidden": bool}} over the websocket."""
+    try:
+        from websockets.sync.client import connect
+    except Exception:  # noqa: BLE001
+        return None
+    tok = _token()
+    for base in HOSTS:
+        url = re.sub(r"^http", "ws", base) + "/api/websocket"
+        try:
+            kw = {"ssl": _ctx()} if url.startswith("wss") else {}
+            with connect(url, open_timeout=5, close_timeout=1, max_size=2 ** 23, **kw) as ws:
+                json.loads(ws.recv(timeout=5))
+                ws.send(json.dumps({"type": "auth", "access_token": tok}))
+                if json.loads(ws.recv(timeout=5)).get("type") != "auth_ok":
+                    return None
+                out = {}
+                for i, t in enumerate(("config/area_registry/list", "config/device_registry/list",
+                                       "config/entity_registry/list_for_display"), 1):
+                    ws.send(json.dumps({"id": i, "type": t}))
+                    while True:
+                        r = json.loads(ws.recv(timeout=8))
+                        if r.get("id") == i:
+                            break
+                    out[t] = r.get("result")
+            areas = {a["area_id"]: a["name"] for a in out["config/area_registry/list"] or []}
+            dev_area = {d["id"]: d.get("area_id") for d in out["config/device_registry/list"] or []}
+            reg = {}
+            for e in (out["config/entity_registry/list_for_display"] or {}).get("entities", []):
+                aid = e.get("ai") or dev_area.get(e.get("di"))
+                reg[e["ei"]] = {"area": areas.get(aid), "cat": "ec" in e, "hidden": bool(e.get("hb"))}
+            return {"areas": sorted(areas.values()), "entities": reg}
+        except Exception:  # noqa: BLE001
+            continue
+    return None
+
+
+def registry(refresh=False):
+    if not refresh:
+        try:
+            if time.time() - os.path.getmtime(CACHE) < CACHE_TTL:
+                with open(CACHE) as f:
+                    return json.load(f)
+        except (OSError, ValueError):
+            pass
+    reg = _ws_registry()
+    if reg is None:
+        return {"areas": [], "entities": {}}
+    try:
+        os.makedirs(os.path.dirname(CACHE), exist_ok=True)
+        with open(CACHE, "w") as f:
+            json.dump(reg, f)
+    except OSError:
+        pass
+    return reg
+
+
+# ------------------------------------------------------------------ entities
+def load(refresh=False):
+    states = api("/api/states")
+    reg = registry(refresh)["entities"]
+    ents = []
+    for s in states:
+        eid = s["entity_id"]
+        r = reg.get(eid, {})
+        ents.append({"id": eid, "domain": eid.split(".")[0], "name": s["attributes"].get("friendly_name") or eid,
+                     "area": r.get("area"), "quiet": r.get("cat") or r.get("hidden") or eid.split(".")[0] in QUIET_DOMAINS, "s": s})
+    return ents
+
+
+def _words(text):
+    return [w for w in re.findall(r"[a-z0-9]+", text.lower().replace("_", " ")) if w not in STOP]
+
+
+def _hay(e):
+    return set(_words("%s %s %s %s" % (e["name"], e["area"] or "", e["id"], e["domain"])))
+
+
+def _match(word, e, hay):
+    if word in hay or (word.endswith("s") and word[:-1] in hay):
+        return True
+    if word in LIGHTISH:
+        return e["domain"] == "light" or bool(hay & LIGHTISH)
+    return any(h.startswith(word) for h in hay if len(word) >= 3)
+
+
+def find(ents, query, include_quiet=False):
+    words = _words(query)
+    pool = ents if include_quiet else [e for e in ents if not e["quiet"]]
+    if not words:
+        return pool
+    return [e for e in pool if all(_match(w, e, _hay(e)) for w in words)]
+
+
+def _score(q, e):
+    """Literal word in the entity's own name 3, in area/id 2, synonym/prefix 1.
+    Automations sink: '<room> light' should not mean an automation about it."""
+    name = set(_words(e["name"]))
+    rest = _hay(e)
+    s = 0
+    for w in _words(q):
+        s += 3 if w in name else 2 if w in rest else 1
+    return s - (4 if e["domain"] in ("automation", "script") else 0)
+
+
+def resolve(ents, args, many=False):
+    """Entity list for TARGET args. Exits 2 with candidates when ambiguous."""
+    by_id = {e["id"]: e for e in ents}
+    if args and all(a in by_id for a in args):
+        return [by_id[a] for a in args]
+    q = " ".join(args)
+    if not q:
+        die("which entity? (try: ha ls)", 2)
+    hits = find(ents, q) or find(ents, q, include_quiet=True)
+    if not hits:
+        die("nothing matches '%s' (try: ha ls)" % q, 2)
+    if len(hits) > 1 and not many:
+        # A clear winner (literal words in its own name, not an automation) is taken.
+        hits.sort(key=lambda e: -_score(q, e))
+        if _score(q, hits[0]) > _score(q, hits[1]):
+            return hits[:1]
+        print("several match '%s':" % q)
+        for e in hits[:12]:
+            print(" " + line(e))
+        print("rerun with the entity_id (or --all for every one)")
+        sys.exit(2)
+    return hits
+
+
+# ------------------------------------------------------------------ formatting
+def num(v):
+    try:
+        f = float(v)
+    except (TypeError, ValueError):
+        return str(v)
+    return str(int(f)) if f == int(f) else ("%.1f" % f)
+
+
+def state_text(s):
+    st, a = s["state"], s["attributes"]
+    d = s["entity_id"].split(".")[0]
+    dc = a.get("device_class")
+    if d == "binary_sensor" and st in ("on", "off"):
+        pairs = {"door": ("open", "closed"), "window": ("open", "closed"), "opening": ("open", "closed"),
+                 "garage_door": ("open", "closed"), "motion": ("motion", "clear"),
+                 "occupancy": ("occupied", "clear"), "presence": ("home", "away"), "moisture": ("wet", "dry"),
+                 "lock": ("unlocked", "locked"), "battery": ("low", "ok"), "plug": ("plugged in", "unplugged"),
+                 "connectivity": ("connected", "disconnected"), "problem": ("problem", "ok")}
+        if dc in pairs:
+            return pairs[dc][0 if st == "on" else 1]
+        return st
+    unit = a.get("unit_of_measurement") or ""
+    if unit:
+        sep = "" if unit in ("%", "°C", "°F") else " "
+        return num(st) + sep + unit
+    if d == "light" and st == "on" and a.get("brightness") is not None:
+        return "on %d%%" % round(a["brightness"] * 100 / 255)
+    if d == "humidifier" and st == "on":
+        bits = ["on"]
+        if a.get("mode"):
+            bits.append(a["mode"])
+        if a.get("humidity") is not None:
+            bits.append("target %s%%" % num(a["humidity"]))
+        return " ".join(bits)
+    if d == "climate":
+        bits = [st]
+        if a.get("current_temperature") is not None:
+            bits.append("now %s" % num(a["current_temperature"]))
+        if a.get("temperature") is not None:
+            bits.append("set %s" % num(a["temperature"]))
+        return " ".join(bits)
+    if d == "fan" and st == "on" and a.get("percentage") is not None:
+        return "on %s%%" % num(a["percentage"])
+    if d == "media_player" and st == "playing" and a.get("media_title"):
+        return "playing %s" % a["media_title"]
+    if d == "weather":
+        t = a.get("temperature")
+        return "%s %s%s" % (st, num(t), a.get("temperature_unit", "")) if t is not None else st
+    if d == "todo":
+        return "%s open" % st
+    return st
+
+
+def line(e):
+    where = ", " + e["area"] if e.get("area") else ""
+    return "%s: %s (%s%s)" % (e["name"], state_text(e["s"]), e["id"], where)
+
+
+def ago(ts):
+    try:
+        from datetime import datetime, timezone
+        t = datetime.fromisoformat(ts)
+        s = (datetime.now(timezone.utc) - t).total_seconds()
+    except Exception:  # noqa: BLE001
+        return ""
+    for div, u in ((86400, "d"), (3600, "h"), (60, "m")):
+        if s >= div:
+            return "%d%s" % (s // div, u)
+    return "%ds" % s
+
+
+DETAIL_ATTRS = ("current_humidity", "humidity", "mode", "available_modes", "current_temperature", "temperature",
+                "hvac_modes", "hvac_action", "percentage", "preset_mode", "volume_level", "source",
+                "media_title", "color_mode", "min", "max", "step", "options", "battery_level")
+
+
+# ------------------------------------------------------------------ actions
+def guard(ents, yes, what):
+    risky = [e for e in ents if e["domain"] in RISKY_DOMAINS or RISKY_WORDS.search(e["name"] + " " + e["id"])]
+    if risky and not yes:
+        print("needs the user's OK: %s %s" % (what, ", ".join(e["name"] for e in risky)))
+        print("ask them, then rerun with --yes")
+        sys.exit(3)
+
+
+def call(domain, service, data):
+    return api("/api/services/%s/%s" % (domain, service), data)
+
+
+def report(ents, changed, wait=True):
+    got = {s["entity_id"]: s for s in changed if isinstance(s, dict)} if isinstance(changed, list) else {}
+    missing = [e for e in ents if e["id"] not in got]
+    if missing and wait:
+        time.sleep(1.0)
+        for e in missing:
+            try:
+                got[e["id"]] = api("/api/states/" + e["id"])
+            except SystemExit:
+                pass
+    for e in ents:
+        s = got.get(e["id"], e["s"])
+        print("%s: %s" % (e["name"], state_text(s)))
+
+
+def onoff(verb, ents, yes):
+    guard(ents, yes, verb)
+    changed = []
+    for e in ents:
+        d = e["domain"]
+        if d in ("script", "scene", "button", "input_button"):
+            if verb == "off" and d != "script":
+                die("%s can only be run, not turned off" % e["name"])
+            svc = {"script": "turn_on" if verb != "off" else "turn_off", "scene": "turn_on",
+                   "button": "press", "input_button": "press"}[d]
+        elif d == "cover":
+            svc = {"on": "open_cover", "off": "close_cover", "toggle": "toggle"}[verb]
+        elif d == "lock":
+            svc = {"on": "unlock", "off": "lock", "toggle": None}[verb]
+            if not svc:
+                die("say lock or unlock (on = unlock, off = lock)")
+        elif d == "vacuum":
+            svc = {"on": "start", "off": "return_to_base", "toggle": "start"}[verb]
+        else:
+            svc = {"on": "turn_on", "off": "turn_off", "toggle": "toggle"}[verb]
+        r = call(d, svc, {"entity_id": e["id"]})
+        if isinstance(r, list):
+            changed += r
+    if all(e["domain"] in ("script", "scene", "button", "input_button") for e in ents):
+        print("ran " + ", ".join(e["name"] for e in ents))
+        return
+    report(ents, changed)
+
+
+def pct(v):
+    return float(str(v).rstrip("%"))
+
+
+def do_set(e, args, yes):
+    guard([e], yes, "set")
+    d, a = e["domain"], e["s"]["attributes"]
+    if len(args) == 2:
+        attr, val = args[0].lower(), args[1]
+    elif len(args) == 1:
+        attr, val = None, args[0]
+    else:
+        die("usage: ha set TARGET VALUE  or  ha set TARGET ATTR VALUE")
+    isnum = re.fullmatch(r"-?\d+(\.\d+)?%?", val) is not None
+    eid = {"entity_id": e["id"]}
+    if d == "light":
+        if attr in (None, "brightness", "level", "dim") and isnum:
+            svc, data = "turn_on", dict(eid, brightness_pct=max(0, min(100, pct(val))))
+        elif attr in ("kelvin", "temp", "temperature", "color_temp") and isnum:
+            svc, data = "turn_on", dict(eid, color_temp_kelvin=int(pct(val)))
+        else:
+            svc, data = "turn_on", dict(eid, color_name=val.lower())
+    elif d in ("number", "input_number"):
+        svc, data = "set_value", dict(eid, value=pct(val))
+    elif d == "humidifier":
+        if attr == "mode" or not isnum:
+            svc, data = "set_mode", dict(eid, mode=val)
+        else:
+            svc, data = "set_humidity", dict(eid, humidity=int(pct(val)))
+    elif d == "climate":
+        if attr in ("mode", "hvac", "hvac_mode") or not isnum:
+            svc, data = "set_hvac_mode", dict(eid, hvac_mode=val)
+        else:
+            svc, data = "set_temperature", dict(eid, temperature=pct(val))
+    elif d == "fan":
+        if attr in ("preset", "mode") or not isnum:
+            svc, data = "set_preset_mode", dict(eid, preset_mode=val)
+        else:
+            svc, data = "set_percentage", dict(eid, percentage=int(pct(val)))
+    elif d == "media_player":
+        if attr == "source":
+            svc, data = "select_source", dict(eid, source=val)
+        elif isnum:
+            svc, data = "volume_set", dict(eid, volume_level=max(0, min(100, pct(val))) / 100)
+        else:
+            die("for a media player set a volume 0-100 or: source NAME")
+    elif d in ("select", "input_select"):
+        svc, data = "select_option", dict(eid, option=val)
+    elif d in ("input_text", "text"):
+        svc, data = "set_value", dict(eid, value=" ".join(args[1:] if attr else args))
+    elif d == "cover" and isnum:
+        svc, data = "set_cover_position", dict(eid, position=int(pct(val)))
+    else:
+        die("don't know how to set a %s (try: ha call %s.<service> ...)" % (d, d))
+    if attr and d == "light" and attr not in ("brightness", "level", "dim", "kelvin", "temp", "temperature",
+                                              "color_temp", "color", "colour"):
+        die("for a light: brightness N, kelvin N or color NAME")
+    report([e], call(d, svc, data))
+
+
+def parse_kv(items):
+    data = {}
+    for it in items:
+        k, _, v = it.partition("=")
+        try:
+            data[k] = json.loads(v)
+        except ValueError:
+            data[k] = v
+    return data
+
+
+# ------------------------------------------------------------------ main
+def main(argv):
+    flags = {a for a in argv if a.startswith("--")}
+    args = [a for a in argv if not a.startswith("--")]
+    yes, every = "--yes" in flags, "--all" in flags
+    if not args or args[0] in ("-h", "help") or "--help" in flags:
+        print("\n\n".join(__doc__.strip().split("\n\n")[1:3]))   # usage + targets
+        return
+    cmd, rest = args[0], args[1:]
+
+    if cmd == "say":
+        text = " ".join(rest)
+        if not text:
+            die('usage: ha say "turn on the <room> light"')
+        r = api("/api/conversation/process", {"text": text, "language": "en"}, timeout=20)
+        resp = r.get("response") or {}
+        print(((resp.get("speech") or {}).get("plain") or {}).get("speech") or "(no answer)")
+        if resp.get("response_type") == "error":
+            sys.exit(1)
+        return
+
+    if cmd == "areas":
+        reg = registry("--refresh" in flags)
+        print(", ".join(reg["areas"]) or "no areas (or the registry is not readable)")
+        return
+
+    ents = load("--refresh" in flags)
+
+    if cmd in ("ls", "list", "find", "search"):
+        hits = find(ents, " ".join(rest), include_quiet=every)
+        if not hits and rest:
+            hits = find(ents, " ".join(rest), include_quiet=True)
+        if not hits:
+            die("nothing matches (try: ha ls)")
+        hits.sort(key=lambda e: (e["area"] or "~", e["name"].lower()))
+        for e in hits:
+            print(line(e))
+        return
+
+    if cmd in ("get", "state", "show"):
+        for e in resolve(ents, rest, many=every):
+            s = e["s"]
+            print(line(e))
+            extra = ["changed %s ago" % ago(s.get("last_changed", ""))] if s.get("last_changed") else []
+            for k in DETAIL_ATTRS:
+                if k in s["attributes"] and s["attributes"][k] not in (None, [], ""):
+                    v = s["attributes"][k]
+                    extra.append("%s %s" % (k, ",".join(map(str, v)) if isinstance(v, list) else num(v)))
+            if extra:
+                print("  " + "; ".join(extra))
+        return
+
+    if cmd in ("on", "off", "toggle"):
+        onoff(cmd, resolve(ents, rest, many=every), yes)
+        return
+
+    if cmd == "set":
+        if len(rest) < 2:
+            die("usage: ha set TARGET VALUE  or  ha set TARGET ATTR VALUE")
+        # The target is everything before the value (and optional attr word).
+        attrs = {"brightness", "level", "dim", "kelvin", "temp", "temperature", "color_temp", "color", "colour",
+                 "mode", "hvac", "hvac_mode", "preset", "source"}
+        if len(rest) >= 3 and rest[-2].lower() in attrs:
+            tgt, vals = rest[:-2], rest[-2:]
+            if vals[0].lower() == "colour":
+                vals[0] = "color"
+        else:
+            tgt, vals = rest[:-1], rest[-1:]
+        if vals[0].lower() == "color":
+            vals = vals[1:]
+        for e in resolve(ents, tgt, many=every):
+            do_set(e, vals, yes)
+        return
+
+    if cmd == "call":
+        if not rest or "." not in rest[0]:
+            die("usage: ha call DOMAIN.SERVICE [TARGET] [key=value ...]")
+        domain, service = rest[0].split(".", 1)
+        tgt = [a for a in rest[1:] if "=" not in a]
+        data = parse_kv([a for a in rest[1:] if "=" in a])
+        targets = resolve(ents, tgt, many=every) if tgt else []
+        if domain in RISKY_DOMAINS and not yes:
+            print("needs the user's OK: %s.%s" % (domain, service))
+            print("ask them, then rerun with --yes")
+            sys.exit(3)
+        guard(targets, yes, rest[0])
+        if targets:
+            data["entity_id"] = [e["id"] for e in targets] if len(targets) > 1 else targets[0]["id"]
+        r = call(domain, service, data)
+        if targets:
+            report(targets, r)
+        else:
+            print("done: %s.%s" % (domain, service))
+        return
+
+    die("unknown command '%s' (ha help)" % cmd)
+
+
+if __name__ == "__main__":
+    try:
+        main(sys.argv[1:])
+    except KeyboardInterrupt:
+        sys.exit(130)

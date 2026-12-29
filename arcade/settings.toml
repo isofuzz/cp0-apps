@@ -1,0 +1,19 @@
+# arcade: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.ARCADE_URL]
+about = "Your RomM server address"
+example = "https://romm.example.com"
+
+[settings.ARCADE_VERIFY_TLS]
+about = "0 skips TLS certificate checks, for a server with a self-signed certificate"
+default = "1"
+choices = ["0", "1"]
+
+[secrets.ROMM_USER]
+about = "RomM user name"
+
+[secrets.ROMM_PASS]
+about = "RomM password"
+
+[secrets.ROMM_URL]
+about = "Older place for the RomM address, still read when ARCADE_URL is unset; use ARCADE_URL instead"

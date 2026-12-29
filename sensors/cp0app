@@ -1,0 +1,5 @@
+name=sensors
+label=sensor hub
+kind=python
+folder=hardware
+terminal=false

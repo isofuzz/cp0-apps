@@ -1,0 +1,5 @@
+name=wiki
+label=wiki
+kind=python
+folder=learn
+terminal=true

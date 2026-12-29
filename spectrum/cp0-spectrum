@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-spectrum: headless JSON CLI for the spectrum app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/sdr/cp0-spectrum ~/.local/bin/cp0-sdr
+exec python3 "$HOME/apps/sdr/cli.py" "$@"

@@ -1,0 +1,17 @@
+# home: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.HOME_URL]
+about = "Home Assistant address, used when you're away from home"
+example = "https://ha.example.com"
+
+[settings.HOME_LAN_URL]
+about = "Faster address on your home Wi-Fi, tried second; optional"
+example = "http://192.168.1.10:8123"
+
+[settings.HOME_SPEAK]
+about = "Read voice replies aloud; falls back to AGENT_SPEAK when unset"
+default = "off"
+choices = ["off", "on", "auto", "always"]
+
+[secrets.ha-token]
+about = "Long-lived access token (file ~/.config/cp0/tokens/ha-token): in Home Assistant, your profile > Security"

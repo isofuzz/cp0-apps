@@ -1,0 +1,101 @@
+# agent-providers.toml: which brains, which voice and which build hosts the
+# agent app (and the flasher) use. Copy to ~/.config/cp0/agent-providers.toml
+# and edit. Every table is optional; without the file the apps use pi's own
+# ~/.pi/agent/models.json and ~/.config/cp0/settings. What each field changes:
+# SETUP.md next to this file.
+
+# What you call your machines in the interface ("qwen · compute"). The key is
+# a place name used below, or a host name from a model's URL or a voice label
+# ("whisper@gpu-box"). Optional.
+[places]
+# gpu-box = "compute"
+
+# ---------------------------------------------------------------- models
+# The models alt cycles through, in order; the first is the default each time
+# the app opens. `id` is provider/model as pi knows it (~/.pi/agent/models.json).
+
+# A model pi already knows (its provider is in models.json):
+[[model]]
+id = "local/qwen3-30b-a3b"
+label = "qwen"                  # the word in titles and labels (default: from the id)
+place = "gpu-box"               # where it runs (a [places] key or a word)
+# vision = true                 # default: models.json "input" lists "image"
+# tools = true                  # false: chat only (pi runs with --no-tools)
+# thinking = "high"             # reasoning effort: off|minimal|low|medium|high (default: AGENT_THINKING, else low)
+# cloud = false                 # default: from the URL (a private/mesh address is local)
+
+# An OpenAI-compatible server pi doesn't know yet: the app writes its
+# provider into models.json itself (only when something differs).
+[[model]]
+id = "desk/llama-8b"
+kind = "openai"
+label = "llama"
+place = "desktop"
+base_url = "http://localhost:8080/v1"
+vision = false
+context = 8192                  # tokens; pi compacts long chats to fit
+# fallback_url = "http://..."   # used while base_url answers 404 (not there yet)
+# token_file = "~/.config/x/token"   # bearer token, read only for this model's turns
+# key_env = "CP0_MODEL_KEY"     # the environment variable pi reads that token from
+# status_url = "http://.../status"   # {"state": "up|asleep|gaming|waking"}; never wakes
+# wake = "voice"                # asking it while asleep wakes its host: "voice" = the
+#                               # voice front's /wake, or a URL to POST to
+
+# A cloud model (its provider and key are pi's business, in models.json):
+[[model]]
+id = "openrouter/some-model"
+label = "big"
+cloud = true                    # no location, no private skills, private files hidden
+
+# ---------------------------------------------------------------- voice
+# kind = "openai": a Whisper-style /v1/audio/transcriptions and an OpenAI
+#        /v1/audio/speech endpoint (e.g. speaches). Comma lists are tried in order.
+# kind = "voice-front": a server with the handheld API (/v1/device/transcribe,
+#        /speak, /ping, /wake), streamed while you talk.
+# kind = "none" (or no table and no settings): type mode only.
+[voice]
+kind = "openai"
+stt_url = "http://localhost:8000/v1/audio/transcriptions"
+tts_url = "http://localhost:8000/v1/audio/speech"
+# stt_model = "Systran/faster-whisper-small"
+# tts_model = "kokoro"
+# tts_voice = "af_heart"
+# vocabulary = "Meshtastic, LoRa, I2C"   # words speech-to-text should expect (voice front: X-Voice-Prompt, max 200 chars)
+# Each request sends a short, relevant prompt (max 200 chars): first the
+# gear_vocabulary words that name something plugged in now (from the gear app's
+# state file, no probing), then the current app's words, then `vocabulary`.
+# Keep `vocabulary` short; list all your gear here, spelled as you say it:
+# gear_vocabulary = "Alfa, MT7612U, RTL-SDR, HackRF, ENV Pro, BME688, SX1262, CC1101"
+# gear_state = "~/.cache/cp0/gear.json"   # where the gear app writes what's attached
+# [voice.app_vocabulary]                  # per app (its folder name in ~/apps)
+# flasher = "ESP32, ESP32-S3, Arduino, RP2040, XIAO, PlatformIO, esptool"
+
+# [voice]
+# kind = "voice-front"
+# url = "http://localhost:8797"
+# token_file = "~/.config/voice/token"
+# Where speech may run (sent as X-Voice-Host; the first is the default).
+# The picker (shift+alt, in dictate/talk) lists them when there are two or more.
+# [[voice.hosts]]
+# name = "gpu"
+# label = "pc"
+# [[voice.hosts]]
+# name = "server"
+# label = "compute"
+# headers = { "X-Something" = "value" }   # extra headers when this host is picked
+
+# ---------------------------------------------------------------- privacy
+# What a cloud model's turn can't read, even with a shell (on top of pi's
+# private sessions and private skills). Hidden in a private mount namespace for
+# that turn; needs passwordless sudo for unshare. Leave empty if you don't care.
+[privacy]
+cloud_hide = []
+# cloud_note = "[cloud model this turn: your notes are switched off]"
+# private_skills = "~/.pi/agent/private-skills"   # given to local models only
+# markers = ["my-notes-tool"]   # a tool call with one of these = the chat touched personal data
+
+# ---------------------------------------------------------------- build hosts (flasher)
+# Servers running the arduino-build image; the first is the default.
+[[builder]]
+name = "local"
+url = "http://localhost:8095"

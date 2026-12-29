@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-capture: headless JSON CLI for the capture app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/recon/cp0-capture ~/.local/bin/cp0-recon
+exec python3 "$HOME/apps/recon/cli.py" "$@"

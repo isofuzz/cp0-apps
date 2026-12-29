@@ -1,0 +1,5 @@
+name=codrone
+label=codrone
+kind=python
+folder=radio/bluetooth
+terminal=false

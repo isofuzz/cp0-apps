@@ -1,0 +1,5 @@
+name=signals
+label=signals
+kind=python
+folder=radio/sub-ghz
+terminal=false

@@ -1,0 +1,8 @@
+# gitleaks: the default rules, minus two known false positives.
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "cipher names in handbook prose; launcher key-hint strings"
+regexTarget = "line"
+regexes = ['''ChaCha20''', '''keys=KEYS_[A-Z_]+''']

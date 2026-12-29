@@ -1,0 +1,21 @@
+# tunnel: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.IMPLANT_SSH_TARGET]
+about = "user@host of your own SSH box the reverse tunnel dials out to"
+example = "me@vps.example.com"
+
+[settings.IMPLANT_SSH_PORT]
+about = "sshd port on your box"
+default = "22"
+
+[settings.IMPLANT_REMOTE_PORT]
+about = "Port opened on your box, forwarded back to this device's sshd"
+default = "2222"
+
+[settings.IMPLANT_LOCAL_PORT]
+about = "This device's own sshd port that the tunnel exposes"
+default = "22"
+
+[settings.IMPLANT_SSH_KEY]
+about = "Identity file for the outbound SSH connection, optional"
+example = "~/.ssh/id_ed25519"

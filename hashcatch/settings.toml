@@ -1,0 +1,6 @@
+# hashcatch: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.CATCH_IFACE]
+about = "Interface responder listens on, or auto for the active LAN interface"
+default = "auto"
+example = "wlan0"

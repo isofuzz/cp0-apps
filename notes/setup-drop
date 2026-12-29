@@ -1,0 +1,15 @@
+#!/bin/sh
+# cp0-notes-setup-drop: make the device's notes drop key and print its public half.
+# The vault side locks it to the write-only forced command `cardputer-drop`
+# (server side: docs/notes-server.md, --drop);
+# apps/notes/install.sh does that for you when VAULT and DROP_CMD are set.
+# Settings (env CP0_NAME, or NAME=value in ~/.config/cp0/settings):
+#   NOTES_DROP_HOST   user@host of your notes server
+#   NOTES_DROP_KEY    default ~/.ssh/cp0_notes_drop
+set -e
+KEY=$(python3 -m cp0conf get NOTES_DROP_KEY 2>/dev/null || sed -n 's/^NOTES_DROP_KEY=//p' "$HOME/.config/cp0/settings" 2>/dev/null | head -n1)
+KEY=${CP0_NOTES_DROP_KEY:-${KEY:-$HOME/.ssh/cp0_notes_drop}}
+case "$KEY" in "~/"*) KEY="$HOME/${KEY#\~/}";; esac
+mkdir -p ~/.ssh && chmod 700 ~/.ssh
+[ -f "$KEY" ] || ssh-keygen -q -t ed25519 -N "" -C cp0-notes-drop -f "$KEY"
+cat "$KEY.pub"

@@ -1,0 +1,189 @@
+#!/usr/bin/env python3
+"""cp0-skill: edit the pi agent's own skills and system prompt by hand.
+
+The agent reads live copies under ~/.pi/agent (skills/<name>/*.md and
+APPEND_SYSTEM.md). The editable source lives in the app checkout next to this
+script (e.g. ~/apps/agents). This helper edits the source, then deploys it to
+the live copy and refreshes the tools index, so a hand-edit takes effect on the
+next chat turn and is still tracked in git.
+
+  cp0-skill                 list every editable file + where it deploys
+  cp0-skill edit TARGET     $EDITOR the source, then deploy it (+ refresh)
+  cp0-skill path TARGET     print the source path (open it in your own editor)
+  cp0-skill deploy [TARGET] copy source -> live (all, or one) and refresh
+
+TARGET is a skill name (security, tools, cardputer, knowledge, notes,
+homeassistant), a skill file (security/raw-tools, cardputer/hardware),
+'append' for APPEND_SYSTEM.md (the engineered prompt), 'mynotes' for
+APPEND_USER.md (your own notes, appended to the prompt and yours to own), or
+'device' for ~/AGENTS.md (the device's capabilities and limits).
+
+Your notes (mynotes) are read from the AGENT_USER_NOTES setting if set (e.g. a
+file in a private repo), else from APPEND_USER.md next to this script. The agent
+app and the config portal resolve them the same way.
+
+Edits leave the checkout dirty on purpose: commit + push them to wherever you
+back that checkout up, so they survive a redeploy or a card restore.
+"""
+import os, sys, shutil, subprocess, time
+
+SRC = os.path.dirname(os.path.realpath(__file__))         # ~/apps/agents (follow the ~/.local/bin symlink)
+LIVE = os.path.expanduser("~/.pi/agent")                  # what the agent reads
+SKILLS_SRC = os.path.join(SRC, "skills")
+SKILLS_LIVE = os.path.join(LIVE, "skills")
+APPEND = "APPEND_SYSTEM.md"
+USER = "APPEND_USER.md"                                    # the user's own notes, their file to own
+HOME_AGENTS = os.path.expanduser("~/AGENTS.md")           # device notes (also symlinked as ~/CLAUDE.md)
+
+
+def _setting(name):
+    """CP0_NAME from the environment, else NAME=value in ~/.config/cp0/settings
+    (what cp0.setting does, without needing the SDK on the path)."""
+    v = os.environ.get("CP0_" + name)
+    if v:
+        return v
+    try:
+        with open(os.path.expanduser("~/.config/cp0/settings"), encoding="utf-8") as f:
+            for line in f:
+                k, _, val = line.rstrip("\n").partition("=")
+                if k.strip() == name and val.strip():
+                    return val.strip()
+    except (OSError, UnicodeDecodeError):
+        pass
+    return None
+
+
+def user_notes():
+    """The notes file in use: AGENT_USER_NOTES, else the copy in this checkout
+    (agents/main.py and the portal do the same)."""
+    p = _setting("AGENT_USER_NOTES")
+    if p:
+        return os.path.abspath(os.path.expanduser(p))
+    return os.path.join(SRC, USER)
+
+
+def _targets():
+    """{target_name: (src_path, live_path)} for everything editable here.
+
+    'append' and 'mynotes' both deploy to the one live APPEND_SYSTEM.md: the
+    engineered prompt (append) with the user's own notes (mynotes) concatenated
+    after it, so the user's notes win on anything that conflicts."""
+    out = {"append": (os.path.join(SRC, APPEND), os.path.join(LIVE, APPEND)),
+           "mynotes": (user_notes(), os.path.join(LIVE, APPEND)),
+           "device": (os.path.join(SRC, "AGENTS.md"), HOME_AGENTS)}
+    if os.path.isdir(SKILLS_SRC):
+        for name in sorted(os.listdir(SKILLS_SRC)):
+            d = os.path.join(SKILLS_SRC, name)
+            if not os.path.isdir(d):
+                continue
+            for f in sorted(os.listdir(d)):
+                if not f.endswith(".md"):
+                    continue
+                key = name if f == "SKILL.md" else "%s/%s" % (name, f[:-3])
+                out[key] = (os.path.join(d, f), os.path.join(SKILLS_LIVE, name, f))
+    return out
+
+
+def _read(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return f.read()
+    except FileNotFoundError:
+        return ""
+
+
+def _deploy_append():
+    """Rebuild the live APPEND_SYSTEM.md = engineered prompt + the user's notes."""
+    live = os.path.join(LIVE, APPEND)
+    os.makedirs(os.path.dirname(live), exist_ok=True)
+    base = _read(os.path.join(SRC, APPEND)).rstrip("\n")
+    note = _read(user_notes()).strip()
+    text = base + ("\n\n" + note + "\n" if note else "\n")
+    with open(live, "w", encoding="utf-8") as f:
+        f.write(text)
+
+
+def _deploy(key, src, live):
+    if key in ("append", "mynotes"):
+        _deploy_append()
+        return
+    os.makedirs(os.path.dirname(live), exist_ok=True)
+    if key == "device" and os.path.lexists(live):
+        # ~/AGENTS.md may be the user's own: replace only our copy (install.sh's marker line)
+        cur = _read(live) if os.path.isfile(live) else ""
+        if "cp0-agents-install" not in cur and cur != _read(src):
+            bak = live + ".bak-" + time.strftime("%Y%m%d-%H%M%S")
+            os.replace(live, bak)
+            print("kept your existing %s as %s" % (live, bak))
+    shutil.copy2(src, live)
+
+
+def _refresh():
+    tool = os.path.join(SRC, "cp0-tool")
+    if os.path.exists(tool):
+        subprocess.run([tool, "--refresh"], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def cmd_list():
+    t = _targets()
+    print("Editable agent files (source -> live). Edit with: cp0-skill edit NAME\n")
+    for k in sorted(t):
+        src, live = t[k]
+        n = os.path.getsize(src) if os.path.exists(src) else 0
+        print("  %-22s %5d B  %s" % (k, n, src.replace(os.path.expanduser("~"), "~")))
+    print("\nTools sub-files (apps.md, net.md, radio-*.md ...) are generated by")
+    print("`cp0-tool --refresh` from the apps; edit the apps' docstrings, not those.")
+
+
+def _resolve(target):
+    t = _targets()
+    if target in t:
+        return t[target]
+    sys.exit("unknown target %r. Run `cp0-skill` to list them." % target)
+
+
+def cmd_edit(target):
+    src, live = _resolve(target)
+    editor = os.environ.get("EDITOR") or os.environ.get("VISUAL") or shutil.which("nano") or "vi"
+    if subprocess.run([editor, src]).returncode != 0:
+        sys.exit("editor exited non-zero; not deploying")
+    _deploy(target, src, live)
+    _refresh()
+    print("deployed %s -> %s (live on the next chat turn)" % (target, live.replace(os.path.expanduser("~"), "~")))
+    d = os.path.dirname(src).replace(os.path.expanduser("~"), "~")
+    print("commit it so it survives a redeploy:  git -C %s add -- %s && git -C %s commit -- %s && git -C %s push"
+          % (d, os.path.basename(src), d, os.path.basename(src), d))
+
+
+def cmd_path(target):
+    print(_resolve(target)[0])
+
+
+def cmd_deploy(target=None):
+    t = _targets()
+    keys = [target] if target else list(t)
+    if target and target not in t:
+        sys.exit("unknown target %r" % target)
+    for k in keys:
+        src, live = t[k]
+        if os.path.exists(src) or k in ("append", "mynotes"):
+            _deploy(k, src, live)
+    _refresh()
+    print("deployed %d file(s) to %s" % (len(keys), LIVE.replace(os.path.expanduser("~"), "~")))
+
+
+def main(argv):
+    if not argv or argv[0] in ("list", "ls", "-h", "--help"):
+        return cmd_list()
+    cmd, rest = argv[0], argv[1:]
+    if cmd == "edit" and rest:
+        return cmd_edit(rest[0])
+    if cmd == "path" and rest:
+        return cmd_path(rest[0])
+    if cmd == "deploy":
+        return cmd_deploy(rest[0] if rest else None)
+    sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""cp0-vault-read: hands the notes app's read requests to the vault, holding the key it can't see.
+
+Started by systemd for each connection to ~/.local/lib/cp0-vault-read/sock
+(cp0-vault-read.socket, Accept=yes; the socket is stdin and stdout). The
+launcher's sandbox hides ~/.ssh from apps, and ~/.local/lib is read-only in
+there, so a sandboxed app can neither read the key nor swap this program or its
+socket for its own.
+
+It answers only:
+  - the notes app: the process's cgroup is gh0st's `app-notes` (an app can't
+    leave the cgroup the launcher put it in), and
+  - programs outside any sandbox (same user namespace as this one), which could
+    read the key themselves anyway.
+Every other app is told no. The agent's cloud turns don't see this folder or the
+key at all (agents/main.py CLOUD_HIDE).
+
+Request: one JSON line {"verb": "list|read|search|recent|find|ping", "arg": "..."}.
+Reply: the vault's JSON (cardputer-read), or {"error": ..., "kind": ...}. Nothing
+is logged or kept; the reply goes straight back to the app.
+
+Setting NOTES_READ_APPS (comma list, default "notes"): the launcher apps allowed.
+"""
+import json
+import os
+import socket
+import struct
+import sys
+
+# Its own copy of vaultread, next to it in ~/.local/lib (run with python3 -I: no
+# PYTHON* variables, no user site, no other folder on the path).
+sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+import vaultread  # noqa: E402
+
+SHELL_UNITS = ("gh0st.service", "APPLaunch.service")
+
+
+def app_of_cgroup(body):
+    """gh0st's `app-<stem>` right under the shell's unit (gh0st-core ident.rs), or None."""
+    path = next((ln[3:] for ln in body.splitlines() if ln.startswith("0::")), None)
+    if path is None:
+        return None
+    segs = path.split("/")
+    at = next((i for i, s in enumerate(segs) if s in SHELL_UNITS), None)
+    if at is None or at + 1 >= len(segs) or not segs[at + 1].startswith("app-"):
+        return None
+    return segs[at + 1][4:] or None
+
+
+def peer_ok(sock):
+    """(allowed, why) for the process at the other end."""
+    try:
+        pid, uid, _ = struct.unpack("3i", sock.getsockopt(socket.SOL_SOCKET, socket.SO_PEERCRED,
+                                                           struct.calcsize("3i")))
+    except OSError:
+        return False, "no peer"
+    if uid != os.getuid() or pid <= 0:
+        return False, "another user"
+    try:
+        with open("/proc/%d/cgroup" % pid) as f:
+            app = app_of_cgroup(f.read())
+    except OSError:
+        return False, "no cgroup"
+    allowed = [a.strip() for a in vaultread.setting("NOTES_READ_APPS", "notes").split(",") if a.strip()]
+    if app and app in allowed:
+        return True, "app " + app
+    try:
+        same_ns = os.readlink("/proc/%d/ns/user" % pid) == os.readlink("/proc/self/ns/user")
+    except OSError:
+        same_ns = False
+    if same_ns:
+        return True, "unsandboxed"
+    return False, "only the notes app may read the vault" + (" (this is %s)" % app if app else "")
+
+
+def answer(out, obj):
+    out.write(obj if isinstance(obj, bytes) else (json.dumps(obj) + "\n").encode())
+    out.flush()
+
+
+def main():
+    out = sys.stdout.buffer
+    try:
+        sock = socket.socket(fileno=os.dup(0))
+    except OSError:
+        sys.stderr.write("cp0-vault-read: run by cp0-vault-read.socket (stdin is the connection)\n")
+        return 2
+    line = sys.stdin.buffer.readline(2048)            # read first: closing on unread data resets
+    ok, why = peer_ok(sock)
+    if not ok:
+        answer(out, {"error": why, "kind": "refused"})
+        return 0
+    try:
+        req = json.loads(line)
+        verb, arg = str(req.get("verb", "")), str(req.get("arg", ""))
+    except (ValueError, AttributeError):
+        answer(out, {"error": "bad request", "kind": "error"})
+        return 0
+    try:
+        answer(out, vaultread.ssh_call(verb, arg))
+    except vaultread.VaultError as e:
+        answer(out, {"error": e.msg, "kind": e.kind})
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

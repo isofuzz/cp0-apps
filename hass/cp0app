@@ -1,0 +1,5 @@
+name=hass
+label=hass
+kind=python
+folder=homelab
+terminal=false

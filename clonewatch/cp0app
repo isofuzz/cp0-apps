@@ -1,0 +1,5 @@
+name=clonewatch
+label=clonewatch
+kind=python
+folder=radio/wifi
+terminal=false

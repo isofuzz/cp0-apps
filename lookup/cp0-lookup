@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# cp0-lookup: headless JSON CLI for the lookup app (the cp0 CLI convention).
+# Installs as a symlink: ln -sf ~/apps/lookup/cp0-lookup ~/.local/bin/cp0-lookup
+exec python3 "$HOME/apps/lookup/cli.py" "$@"

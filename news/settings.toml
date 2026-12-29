@@ -1,0 +1,25 @@
+# news: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.NEWS_URL]
+about = "Audiobookshelf address that holds your audio news briefings"
+example = "https://abs.example.com"
+
+[settings.NEWS_PODCAST]
+about = "Name of the podcast (library item) to list"
+default = "News Brief"
+
+[settings.NEWS_VERIFY_TLS]
+about = "Check the server's HTTPS certificate. 0 only for a self-signed server you trust"
+default = "1"
+choices = ["0", "1"]
+
+[settings.NEWS_AO]
+about = "mpv audio output (null for silent tests)"
+default = "pulse"
+
+[settings.NEWS_VOLUME]
+about = "Start volume for mpv, 0-100 (0 for silent tests)"
+example = "70"
+
+[secrets.abs-token]
+about = "Audiobookshelf API key (read from ~/.config/cp0/tokens/abs-token or ~/.config/homelab/abs-token)"

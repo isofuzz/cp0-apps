@@ -1,0 +1,4 @@
+# recordings are captured on the device; never commit them
+data/
+__pycache__/
+*.pyc

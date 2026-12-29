@@ -1,0 +1,5 @@
+name=floodwatch
+label=floodwatch
+kind=python
+folder=radio/bluetooth
+terminal=false

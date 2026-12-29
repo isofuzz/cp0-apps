@@ -1,0 +1,5 @@
+name=hashcatch
+label=hashcatch
+kind=python
+folder=net
+terminal=false

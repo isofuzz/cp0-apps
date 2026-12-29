@@ -1,0 +1,4 @@
+# inventory / evidence CSV exports and any captured data
+data/
+__pycache__/
+*.pyc

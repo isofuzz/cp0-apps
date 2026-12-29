@@ -1,0 +1,3 @@
+#!/bin/sh
+# Launcher entry point (Terminal=true): the offline ZIM reference reader.
+exec python3 "$(dirname "$0")/cp0-wiki" "$@"

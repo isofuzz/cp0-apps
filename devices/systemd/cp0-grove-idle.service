@@ -1,0 +1,10 @@
+[Unit]
+Description=gear: Grove port to its rest state once the board booted fine
+
+[Service]
+Type=oneshot
+# cp0caps.grove_idle: with the separate Grove bus (system/grove in the cardputer
+# repo) that is live (5 V on, Units on their own bus); without it, safe (Grove
+# off i2c-1, 5 V off). Leaves the port alone while another app holds it.
+ExecStart=/usr/bin/python3 %h/apps/gear/cli.py grove idle
+Nice=10

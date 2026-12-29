@@ -1,0 +1,5 @@
+name=notes
+label=notes
+kind=python
+folder=homelab
+terminal=false

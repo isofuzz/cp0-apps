@@ -1,0 +1,34 @@
+# code: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.code_remote]
+about = "Git repository URL your code projects are pushed to (one repo holds them all); also read from env CP0_CODE_REMOTE"
+example = "ssh://git@git.example.com:2222/you/code-projects.git"
+
+[settings.code_ssh_key]
+about = "SSH key used to push projects to that remote; also read from env CP0_CODE_SSH_KEY"
+example = "~/.ssh/code_deploy"
+
+[settings.CODE_MODELS]
+about = "Comma list of provider/model names for the code agent, first is the default; falls back to AGENT_MODELS"
+example = "local/qwen3-coder"
+
+[settings.CODE_DIR]
+about = "Folder that holds your code projects (environment only, CP0_CODE_DIR)"
+default = "~/code"
+
+[settings.CODE_MEM_HIGH]
+about = "Memory level where a running project server gets throttled (environment only, CP0_CODE_MEM_HIGH)"
+default = "80M"
+
+[settings.CODE_MEM_MAX]
+about = "Memory limit where a running project server gets stopped (environment only, CP0_CODE_MEM_MAX)"
+default = "96M"
+
+[settings.CODE_MEM_SWAP]
+about = "Swap a running project server may use (environment only, CP0_CODE_MEM_SWAP)"
+default = "32M"
+
+[settings.CODE_BIND]
+about = "Address the code projects' servers listen on (every interface by default; the host firewall decides who can reach them)"
+default = "0.0.0.0"
+example = "127.0.0.1"

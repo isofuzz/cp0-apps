@@ -1,0 +1,18 @@
+# bugsweep: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
+
+[settings.BUGSWEEP_GAIN]
+about = "Fixed SDR gain in dB (0 to 50); auto gain clips on strong local stations"
+default = "30"
+
+[settings.BUGSWEEP_DIFF]
+about = "dB a room must beat its baseline by to count as a change (3 to 40)"
+default = "10.0"
+
+[settings.BUGSWEEP_ALERT]
+about = "dB over baseline, in a band bugs use, that raises an alert (6 to 60)"
+default = "20.0"
+
+[settings.BUGSWEEP_NOTCH]
+about = "0 turns off the filter that hides the SDR's own spur at each tuned frequency, which otherwise looks like a carrier"
+default = "1"
+choices = ["0", "1"]

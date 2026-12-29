@@ -1,0 +1,5 @@
+{
+  "defaultProvider": "local",
+  "defaultModel": "qwen3-30b-a3b",
+  "theme": "cp0"
+}

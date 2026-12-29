@@ -1,0 +1,5 @@
+name=convert
+label=convert
+kind=python
+folder=tools
+terminal=false
