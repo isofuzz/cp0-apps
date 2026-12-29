@@ -12,6 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with: { submodules: recursive }
+      - run: git config --global --add safe.directory "$GITHUB_WORKSPACE"   # container runs as root; checkout is another uid
       - run: pip install pillow numpy
       - name: leak scan + compile + selftests
         env: { SKIP: "diskwriter visuals gadget" }
