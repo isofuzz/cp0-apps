@@ -19,5 +19,9 @@ about = "0 silences the beep when a watchlist network shows up"
 default = "1"
 choices = ["0", "1"]
 
+[settings.WARDRIVE_HOME_M]
+about = "Meters around home (the LOCATION setting) and a run's start and end that a WiGLE upload leaves out (100 to 5000)"
+default = "400"
+
 [secrets.wigle]
 about = "WiGLE API name and token as name:token, for uploading runs: on wigle.net, Account > API Token"

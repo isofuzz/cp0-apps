@@ -1,11 +1,20 @@
 """engine.py: the sonification voice for sonify.
 
-One idea: whatever a peripheral is sensing becomes a sound you can hear and
-record. The hard part is that the thing being sensed is almost never in the
-audible band -- a magnetic field, an RF carrier, a count rate -- so the engine's
-job is to map a *value* (or a run of values) onto an audible frequency and keep
-a steady tone going as that value moves. A "knob" shifts the mapping so you can
-slide the interesting part of the signal into a range your ears like.
+One idea: hear the signal itself, moved by whole octaves into hearing. What a
+peripheral senses is almost never in the audible band -- a 2.4 GHz carrier, a
+3 Hz wobble of the gyro, a 38 kHz IR remote -- so every frequency in it is
+multiplied or divided by the same power of two until it lands where ears
+work. Octaves keep every ratio and the timing stays real: harmonics stay
+harmonic, two close signals beat, a remote's keying keeps its rhythm. The knob
+(left/right) moves it an octave at a time.
+
+  * `Synth` is that sound: keyed partials (frequency, level, a little
+    breathing for wide signals) glide as a source updates them, plus one-shot
+    keyed bursts (a packet, an IR frame) with their real on/off timing.
+  * `octave_shift(lo, hi)` picks the power of two for a source's band.
+
+The older way is still here for the `a` key ("tone"): map a *value* onto a
+pitch with `Mapping` and play one steady tone.
 
 Nothing here draws and nothing here knows about any specific sensor; that keeps
 the voice testable off-device and lets any source in sources.py drive it.
@@ -31,6 +40,11 @@ import time
 import wave
 
 try:
+    import numpy as np
+except Exception:  # noqa: BLE001 - the tone path still works without it
+    np = None
+
+try:
     import cp0
     _HEADLESS = bool(cp0.HEADLESS)
 except Exception:  # noqa: BLE001 - importable/testable standalone
@@ -52,6 +66,14 @@ FMAX = 5000.0        # ceiling, kept under Nyquist (8 kHz) with margin
 CEILING = 0.7
 TARGET = 0.3
 MAX_BOOST = 12.0
+
+# The octave sound. A source's band is moved by 2^shift so its middle lands near
+# OCT_CENTER_HZ; partials outside OCT_LO..OCT_HI aren't played.
+OCT_CENTER_HZ = 700.0
+OCT_LO_HZ, OCT_HI_HZ = 40.0, 7500.0
+OCT_DRIVE = 0.45          # per-partial level into the soft clip
+OCT_BURST_MAX_S = 2.0     # longest one-shot burst kept
+OCT_EDGE_S = 0.0002       # burst on/off edges are smoothed over this (no clicks, keeps IR marks)
 
 REC_DIR = os.path.expanduser(os.environ.get("CP0_REC_DIR") or "~/sounds/field")
 
@@ -87,6 +109,104 @@ def map_log(value, lo, hi, fmin, fmax):
     t = (float(value) - lo) / (hi - lo)
     t = 0.0 if t < 0.0 else 1.0 if t > 1.0 else t
     return fmin * (fmax / fmin) ** t
+
+
+def octave_shift(lo_hz, hi_hz, center_hz=OCT_CENTER_HZ):
+    """Signed octaves that move a band's (geometric) middle near center_hz:
+    negative divides (RF: 2.4 GHz -> -22), positive multiplies (a gyro's
+    1.5-50 Hz -> +6)."""
+    mid = math.sqrt(max(1e-9, float(lo_hz)) * max(1e-9, float(hi_hz)))
+    return int(round(math.log2(center_hz / mid)))
+
+
+def shift_label(shift):
+    """'/2^22' or 'x2^6' (or 'x1')."""
+    if shift == 0:
+        return "x1"
+    return ("/2^%d" if shift < 0 else "x2^%d") % abs(shift)
+
+
+class Synth:
+    """The octave sound. render(n, partials) makes n samples from
+    {key: (Hz, amp, width_hz)}: each key is one sine that keeps its phase and
+    glides to its new level, fading in when it appears and out when it goes.
+    width_hz > 0 makes it breathe (a wide signal squeezed into a few Hz).
+    burst() queues a one-shot: a sine keyed by real (on, off) segments. Output
+    is soft-clipped to within +-0.9. Never opens audio; Voice plays it."""
+
+    def __init__(self, rate=RATE):
+        self.rate = rate
+        self._ph, self._pa, self._phz, self._nz = {}, {}, {}, {}
+        self._bursts = []                 # [samples, position]
+        self._rng = np.random.default_rng() if np is not None else None
+
+    def burst(self, hz, amp, segs, decay=False):
+        """Queue a keyed tone: segs = [(on_s, off_s), ...] in real time.
+        decay=True fades each segment out (a packet blip, not a beep)."""
+        if np is None or hz <= 0 or amp <= 0:
+            return
+        r = self.rate
+        total = min(OCT_BURST_MAX_S, sum(a + b for a, b in segs))
+        n = int(total * r) + 1
+        env = np.zeros(n, dtype=np.float32)
+        t = 0.0
+        for on, off in segs:
+            a, b = int(t * r), int((t + on) * r)
+            if a >= n:
+                break
+            b = min(n, max(b, a + 1))
+            if decay:
+                k = np.arange(b - a, dtype=np.float32)
+                env[a:b] = np.exp(-k / max(1.0, (b - a) / 3.0))
+            else:
+                env[a:b] = 1.0
+            t += on + off
+        k = max(1, int(OCT_EDGE_S * r))
+        if k > 1:
+            env = np.convolve(env, np.ones(k, dtype=np.float32) / k, mode="same")
+        ph = self._rng.random()
+        s = np.sin(2 * np.pi * (ph + hz / r * np.arange(n))) * env * amp
+        self._bursts.append([s.astype(np.float32), 0])
+
+    def render(self, n, partials, env=None):
+        n = int(n)
+        if np is None or n <= 0:
+            return [] if np is None else np.zeros(0, dtype=np.float32)
+        ramp = np.arange(1, n + 1, dtype=np.float32) / n
+        steps = np.arange(1, n + 1, dtype=np.float64)
+        out = np.zeros(n, dtype=np.float32)
+        for k in set(partials) | set(self._pa):
+            hz, a1, w = partials.get(k, (self._phz.get(k, 0.0), 0.0, 0.0))
+            a0 = self._pa.get(k, 0.0)
+            if a0 < 1e-4 and a1 < 1e-4:
+                for d in (self._ph, self._pa, self._phz, self._nz):
+                    d.pop(k, None)
+                continue
+            ph0 = self._ph.get(k)
+            if ph0 is None:
+                ph0 = self._rng.random()
+            inc = hz / self.rate
+            lvl = a0 + (a1 - a0) * ramp
+            if w and w > 0:                      # breathing: a random level walk, deeper when wider
+                depth = min(0.8, w / 20.0)
+                z0 = self._nz.get(k, 1.0)
+                z1 = 1.0 + depth * (self._rng.random() * 2.0 - 1.0)
+                lvl = lvl * (z0 + (z1 - z0) * ramp)
+                self._nz[k] = z1
+            out += (lvl * np.sin(2 * np.pi * (ph0 + inc * steps))).astype(np.float32)
+            self._ph[k], self._pa[k], self._phz[k] = (ph0 + inc * n) % 1.0, a1, hz
+        if env is not None:
+            out *= env
+        keep = []
+        for b in self._bursts:
+            s, pos = b
+            m = min(n, len(s) - pos)
+            out[:m] += s[pos:pos + m]
+            b[1] = pos + m
+            if b[1] < len(s):
+                keep.append(b)
+        self._bursts = keep
+        return (np.tanh(out * OCT_DRIVE) * 0.9).astype(np.float32)
 
 
 class Mapping:
@@ -280,6 +400,16 @@ class Voice:
         vals = [s / 32768.0 for s in samp]
         self._finish(vals, agc=True)
         return n
+
+    def play_samples(self, vals, agc=False):
+        """Forward float samples (-1..1, at self.rate) a source synthesised
+        itself. No AGC by default, so loudness can carry meaning (nearer =
+        louder); still limited to CEILING."""
+        vals = vals.tolist() if hasattr(vals, "tolist") else list(vals)
+        if not vals:
+            return 0
+        self._finish(vals, agc=agc)
+        return len(vals)
 
     def _mix_pings(self, vals):
         n, N = len(vals), _TABLE_N

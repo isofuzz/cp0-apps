@@ -7,6 +7,10 @@
     cp0-lookup whois <domain>        # a domain's registration
     cp0-lookup trace <host>          # hops to a host
     cp0-lookup shodan <ip|host>      # Shodan public exposure data (InternetDB, or full API with SHODAN_KEY)
+    cp0-lookup subs <domain>        # a public domain's subdomains from public sources (subfinder).
+                                     # Asks the sources, not the domain; local names are refused
+                                     # before anything is sent: they stay on this device.
+    cp0-lookup exploits <words|CVE>  # published exploits, from the local Exploit-DB copy (offline)
     cp0-lookup selftest              # parser and flow checks
 
 CP0_HEADLESS=1 and CP0_REAL=1 are set so it runs the real tools on the device.
@@ -132,6 +136,51 @@ def _selftest():
     ck("valid: reject space/meta", not L.valid_target("a b") and not L.valid_target("x;rm -rf")
        and not L.valid_target(""))
 
+    # public domain: the gate before anything is asked of the internet
+    ck("domain: public names accepted, lowercased",
+       [L.public_domain(x) for x in ("Example.COM", "example.com.", " www.example.com ",
+                                     "scanme.example.org")]
+       == ["example.com", "example.com", "www.example.com", "scanme.example.org"])
+    os.environ["CP0_LOCAL_SUFFIXES"] = "mylab"            # a private suffix of your own
+    local = ("192.168.1.1", "::1", "1.2.3.4",            # IP addresses
+             "example", "localhost",                      # a single label
+             "nas.local", "host.lan", "x.home", "x.home.arpa", "a.internal",
+             "shop.example.test", "x.invalid", "x.localhost", "x.onion", "host.mylab")
+    said, gates = True, True
+    for name in local:
+        try:
+            L.public_domain(name)
+            gates = False
+        except ValueError as e:
+            said = said and "stay on this device" in str(e)
+    ck("domain: ips, single labels and local suffixes refused", gates)
+    ck("domain: the refusal says local names stay on this device", said)
+    for bad in ("", "a b", "x;rm", "-d example.com", "http://example.com", "x:y",
+                "shop.123", "host.x", "a.b.", "ex ample.com"):
+        try:
+            L.public_domain(bad)
+            ck("domain rejects %r" % bad, False)
+        except ValueError:
+            ck("domain rejects %r" % bad, True)
+
+    # subs: parsing, the passive subfinder command, nothing from a shell
+    ck("subs: sorted, unique, only names under the domain",
+       L.parse_subs("Mail.Example.COM\nwww.example.com\n\nmail.example.com\ndev.example.com\n"
+                    "not a name\nother.example.org\nexample.com\n", "example.com")
+       == ["dev.example.com", "mail.example.com", "www.example.com"])
+    ck("subs: capped at 200", len(L.parse_subs("\n".join("h%d.example.com" % i for i in range(400)),
+                                           "example.com")) == L.SUBS_MAX == 200)
+    ck("subs: subfinder passive flags, 60 s cap",
+       L.subfinder_args("example.com") == ["-d", "example.com", "-silent", "-nc", "-timeout", "15",
+                                           "-max-time", "1", "-t", "3"]
+       and L.SUBFINDER_TIMEOUT == 60)
+    real_exe = L._exe
+    L._exe = lambda tool: "/opt/bin/subfinder" if tool == "subfinder" else real_exe(tool)
+    argv = L.subfinder_argv("example.com")
+    L._exe = real_exe
+    ck("subs: argv is subfinder + args",
+       argv == ["/opt/bin/subfinder"] + L.subfinder_args("example.com"))
+
     ck("flow: menu+info->result", L.next_screen("menu", "pick_info") == "result")
     ck("flow: menu+target->target", L.next_screen("menu", "pick_target") == "target")
     ck("flow: target+run->result", L.next_screen("target", "run") == "result")
@@ -156,6 +205,32 @@ def _selftest():
     ck("sample: candidates end with the type row", sc and sc[-1][1] is None)
     ck("sample: mode is sample", L.mode() == "sample")
     ck("sample: raw non-empty", bool(L.raw("my info")) and bool(L.raw("dns", "example.com")))
+
+    # subs in sample mode: a sample for any public domain, nothing asked; local
+    # names are still refused
+    def boom(*_a, **_k):
+        raise AssertionError("a real tool ran in sample mode")
+    real_rc = L._run_rc
+    L._run_rc = boom
+    sb = L.subs("Example.com")
+    ck("sample: subs shape, sorted", sb["domain"] == "example.com" and sb["error"] is None
+       and sb["count"] == 3
+       and sb["subdomains"] == ["dev.example.com", "mail.example.com", "www.example.com"])
+    ex = L.exploits("example 1.18")
+    ck("sample: exploits shape, a note per row", ex["count"] == 1 and ex["error"] is None
+       and ex["results"][0]["codes"] == ["CVE-2021-0001"] and L.exploit_items(ex)[1][1])
+    ck("exploits: words stay separate arguments, a CVE gets its flag",
+       L.exploits_args("apache 2.4") == ["-j", "apache", "2.4"]
+       and L.exploits_args("CVE-2021-44228") == ["-j", "--cve", "2021-44228"])
+    ck("exploits: flags and shell characters refused",
+       not any(L.valid_input("exploits", x) for x in ("-u", "", "a;b", "$(id)", "--help")))
+    ck("sample: subs raw", L.raw("subs").startswith("dev.example.com"))
+    try:
+        L.subs("nas.local")
+        ck("sample: a local name is refused, nothing sent", False)
+    except ValueError:
+        ck("sample: a local name is refused, nothing sent", True)
+    L._run_rc = real_rc
     os.environ.pop("CP0_FAKE", None)
 
     passed = sum(1 for c in checks if c["ok"])
@@ -167,16 +242,17 @@ def main():
     sub = p.add_subparsers(dest="cmd", required=True)
     sub.add_parser("state")
     sub.add_parser("myinfo")
-    for c in ("dns", "whois", "trace", "shodan"):
+    for c in ("dns", "whois", "trace", "shodan", "subs"):
         sp = sub.add_parser(c)
         sp.add_argument("target")
+    sub.add_parser("exploits").add_argument("term", nargs="+")
     sub.add_parser("selftest")
     a = p.parse_args()
 
     try:
         if a.cmd == "state":
             d = {"ok": True, "mode": L.mode(),
-                 "tools": {t: L.have(t) for t in ("ss", "whois", "traceroute", "dig")},
+                 "tools": {t: L.have(t) for t in ("ss", "whois", "traceroute", "dig", "subfinder", "searchsploit")},
                  "shodan": {"source": "api" if cp0 and cp0.secret("SHODAN_KEY") else "internetdb"}}
         elif a.cmd == "myinfo":
             d = {"ok": True, "mode": L.mode(), "info": L.my_info()}
@@ -186,10 +262,23 @@ def main():
             else:
                 d = {"ok": True, "mode": L.mode(), "action": a.cmd,
                      "target": a.target, "result": L.run(a.cmd, a.target)}
+        elif a.cmd == "subs":
+            res = L.subs(a.target)          # ValueError for a local name: nothing was sent
+            d = {"ok": res["error"] is None, "mode": L.mode(), "domain": res["domain"],
+                 "subdomains": res["subdomains"], "count": res["count"]}
+            if res["error"]:
+                d["error"] = res["error"]
+        elif a.cmd == "exploits":
+            res = L.exploits(" ".join(a.term))
+            d = dict(res, ok=res["error"] is None, mode=L.mode())
+            if d["ok"]:
+                d.pop("error")
         elif a.cmd == "selftest":
             d = _selftest()
         else:  # pragma: no cover
             d = {"ok": False, "error": "unknown command"}
+    except ValueError as e:          # a bad target, said plainly
+        d = {"ok": False, "error": str(e)}
     except Exception as e:  # noqa: BLE001
         print(json.dumps({"ok": False, "error": "%s: %s" % (type(e).__name__, e)}))
         sys.exit(1)

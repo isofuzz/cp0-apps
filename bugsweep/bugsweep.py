@@ -596,13 +596,17 @@ FAKE_CARRIERS = [
 ]
 
 
-def fake_db(f, kind, rng):
+# only on the air now and then: what one sweep misses and watching catches
+FAKE_BURSTS = [(315.0, 20, 26, "room", 0)]
+
+
+def fake_db(f, kind, rng, extra=()):
     """Synthetic rtl_power-like dB for an array of Hz (floor + carriers)."""
     f = np.asarray(f, dtype=float)
     floor = -45.0 - 3.0 * f / 1e9 + 2.0 * np.sin(f / 37e6) + rng.normal(0, 0.6, len(f))
     p = 10 ** (floor / 10)
     step = (f[1] - f[0]) if len(f) > 1 else 25e3
-    for mhz, wk, a, where, delta in FAKE_CARRIERS:
+    for mhz, wk, a, where, delta in FAKE_CARRIERS + list(extra):
         if where != "both" and where != kind:
             continue
         lvl = a + (delta if kind == "room" else 0) + rng.normal(0, 1.0)
@@ -616,7 +620,7 @@ def fake_db(f, kind, rng):
     return 10 * np.log10(p)
 
 
-def fake_csv(f0, f1, binhz, kind="room", seed=1):
+def fake_csv(f0, f1, binhz, kind="room", seed=1, extra=()):
     """rtl_power-format CSV for [f0, f1] (hops, rows, duplicate last bin, a
     centre spur per hop) so the sample path runs the real parser."""
     rng = np.random.RandomState((seed * 7919 + int(f0 / 1e5) + (11 if kind == "room" else 0))
@@ -631,7 +635,7 @@ def fake_csv(f0, f1, binhz, kind="room", seed=1):
         n = max(1, int(round((hi - lo) / step)))
         hi = lo + n * step
         fc = lo + step * (np.arange(n) + 0.5)
-        db = fake_db(fc, kind, rng)
+        db = fake_db(fc, kind, rng, extra)
         if n >= 5:
             db[n // 2] += 7.0                        # the hop-centre spur
         vals = list(db) + [db[-1]]
@@ -889,8 +893,9 @@ class Sweeper:
     Real: one `rtl_power ... -1 -` per chunk, its stdout parsed into the grid.
     Fake: the same parser fed fake_csv(); never spawns anything."""
 
-    def __init__(self, preset, kind="room", gain=None, fake=None, delay=0.25):
+    def __init__(self, preset, kind="room", gain=None, fake=None, delay=0.25, n=0):
         self.preset, self.kind = preset, kind
+        self.n = n           # which pass of a watch (the sample data varies by it)
         self.fake = _fake() if fake is None else fake
         self.gain = setting_gain() if gain is None else gain
         self.notch = setting_notch()
@@ -946,7 +951,8 @@ class Sweeper:
             self.cur = ch["label"]
             self._chunk_t0 = time.time()
             if self.fake:
-                text = fake_csv(ch["f0"], ch["f1"], ch["bin"], self.kind)
+                text = fake_csv(ch["f0"], ch["f1"], ch["bin"], self.kind, 1 + self.n,
+                                FAKE_BURSTS if self.n % 3 == 1 else ())
                 if self.delay:
                     time.sleep(self.delay)
                 err = ""
@@ -1238,6 +1244,83 @@ class Locator:
     def stop(self):
         self._halt()
         sdr_release(self)
+
+
+class Watcher:
+    """Sweeps the room over and over and adds the passes up, for transmitters
+    that are silent most of the time: a bug that stores audio and sends it in
+    bursts, a voice-activated one, a GPS tracker reporting now and then. Each
+    pass that catches one counts; nothing is forgotten when it goes quiet."""
+
+    def __init__(self, preset, base=None, fake=None, delay=0.25):
+        self.preset, self.base = preset, base
+        self.fake, self.delay = fake, delay
+        self.passes, self.found = 0, []
+        self.info = {"baseline": False, "note": ""}
+        self.t0, self.gain = time.time(), setting_gain()
+        self.sweeper = None
+
+    def start(self):
+        """Begin the next pass."""
+        self.sweeper = Sweeper(self.preset, "room", fake=self.fake, delay=self.delay,
+                               n=self.passes).start()
+        return self
+
+    def stop(self):
+        if self.sweeper:
+            self.sweeper.cancel()
+            self.sweeper = None
+
+    def add(self, room):
+        """Fold one finished pass in. -> suspects never seen before this pass."""
+        lvl, sus, self.info = analyze(room, self.base)
+        self.passes += 1
+        self.gain = room.get("gain", self.gain)
+        fresh = []
+        for s in sus:
+            # one wide signal can come back in pieces: anything it touches is it
+            near = [o for o in self.found if abs(o["f"] - s["f"]) <= 150e3
+                    or (s["f_lo"] < o["f_hi"] and o["f_lo"] < s["f_hi"])]
+            if near:
+                parts = near + [s]
+                o = dict(max(parts, key=_strength))    # keep the best look at it
+                o["level"] = max((p["level"] for p in parts), key=LEVELS.index)
+                o["f_lo"] = min(p["f_lo"] for p in parts)
+                o["f_hi"] = max(p["f_hi"] for p in parts)
+                o["width"] = o["f_hi"] - o["f_lo"]
+                o["hits"] = sorted({self.passes}.union(*(p["hits"] for p in near)))
+                self.found = [x for x in self.found if not any(x is n for n in near)]
+                if any(x is n for x in fresh for n in near):
+                    fresh = [x for x in fresh if not any(x is n for n in near)]
+                    if min(o["hits"]) == self.passes:
+                        fresh.append(o)
+            else:
+                o = dict(s, hits=[self.passes])
+                fresh.append(o)
+            self.found.append(o)
+        for o in self.found:
+            o["seen"], o["sweeps"] = len(o["hits"]), self.passes
+        self.found.sort(key=lambda o: (-LEVELS.index(o["level"]), o["known"], -o["seen"],
+                                       -_strength(o)))
+        return [o for o in fresh if not o["known"]]
+
+    def result(self):
+        """The same shape a single sweep's results screen uses."""
+        worst = max([LEVELS.index(o["level"]) for o in self.found] + [0])
+        return {"level": LEVELS[worst], "suspects": self.found, "info": self.info,
+                "preset": self.preset, "gain": self.gain,
+                "base_t": self.base["t"] if self.base else None}
+
+
+def _strength(s):
+    return s["excess"] if s["excess"] is not None else s["snr"]
+
+
+def pattern(s):
+    """How a suspect behaved over several passes, in one word."""
+    if s.get("sweeps", 1) < 3:
+        return ""
+    return "steady" if s["seen"] >= 0.8 * s["sweeps"] else "once" if s["seen"] == 1 else "bursts"
 
 
 def sweep_sync(preset, kind="room", gain=None, fake=None):

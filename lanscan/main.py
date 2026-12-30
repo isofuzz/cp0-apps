@@ -11,6 +11,8 @@ is one keystroke away (`v`) but never the main view.
   scanning  plain status and a progress bar, not tool spew
   results   the ranked device list; arrows select, enter opens one
   detail    that device's open ports and services; ? explains them
+  p         check more ports on one host with naabu: the open device, or from the
+            idle screen a host you type
   ? help    a short, plain teaching overlay with the ethics line; esc backs out
   v         toggle the raw tool output (arp-scan / nmap)
 
@@ -22,6 +24,8 @@ Preview with no device, tools or network:
 """
 import os
 import sys
+import threading
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
@@ -41,6 +45,9 @@ ABOUT = (
     "sharing, a camera stream, remote login. Open isn't bad by itself. It means "
     "something is reachable there, and an unexpected open port is the one worth "
     "a look.\n\n"
+    "The scan tries the 100 most common ports. To try more on one host, press p "
+    "on its page, or on the first screen to type a host. naabu then checks the "
+    "top 100, the top 1000 or all 65535.\n\n"
     "Report card: after a scan, tab flips to a security grade (A to F) for your "
     "network, with the few things worth fixing in plain words, each with what to "
     "do. '!!' means fix now, '!' means check, '.' means minor. It only judges "
@@ -56,16 +63,32 @@ ABOUT = (
     "screen still renders."
 )
 
-KEYS_IDLE = [("space", "scan your network")]
+KEYS_IDLE = [("space", "scan your network"), ("p", "check the ports of one host")]
 KEYS_RESULTS = [("enter", "open a device to see its ports"), ("up/down", "pick a device"),
                 ("tab", "report card"), ("space/r", "scan again"),
                 ("v", "raw arp-scan / nmap output")]
 KEYS_REPORT = [("enter", "jump to that device"), ("up/down", "pick a finding"),
                ("tab", "back to the device list")]
-KEYS_DETAIL = [("v", "raw arp-scan / nmap output")]
+KEYS_DETAIL = [("p", "check more ports (naabu)"), ("up/down", "scroll the ports"),
+               ("v", "raw arp-scan / nmap output")]
+
+
+# the port sets p offers: (label, naabu_ports' `top`)
+PORT_SETS = (("top 100 · about 5 s", "100"), ("top 1000 · under 3 min", "1000"),
+             ("all 65535 · about 7 min", "full"))
+PORT_ROWS = 4                      # ports that fit on the detail screen
 
 
 # ---------------------------------------------------------------- screens
+def draw_ports(app, host, label, secs, tick):
+    app.title("lanscan", right="ports")
+    app.text(0, 48, "%s %s" % ("|/-\\"[(tick // 2) % 4], host[:26]), size=15, bold=True,
+             align="center", width=W)
+    app.text(0, 76, label, size=12, color=cp0.MID, align="center", width=W)
+    app.text(0, 100, "naabu · %d s" % secs, size=12, align="center", width=W)
+    app.hint("esc cancel")
+
+
 def draw_idle(app, subnet):
     app.title("lanscan", right="ready")
     app.text(0, 44, "who's on your network", size=17, bold=True,
@@ -76,7 +99,7 @@ def draw_idle(app, subnet):
         app.text(0, 72 + i * 15, ln, size=12, color=cp0.MID, align="center", width=W)
     app.text(0, H - 38, "space to scan %s" % subnet, size=12,
              align="center", width=W)
-    app.hint("space scan · ? help · esc quit")
+    app.hint("space scan · p one host · ? help · esc")
 
 
 def draw_scanning(app, subnet, prog, tick):
@@ -138,9 +161,9 @@ def draw_report(app, report, sel):
     app.hint("enter device · tab list · ? · esc")
 
 
-def draw_detail(app, h):
+def draw_detail(app, h, off=0):
     opens = h["open"]
-    app.title(h["ip"], right=("%d open" % len(opens)) if opens else "quiet")
+    app.title(h["ip"][:26], right=("%d open" % len(opens)) if opens else "quiet")
     app.text(8, 28, "vendor", size=11, color=cp0.DIM)
     app.text(8, 28, (h.get("vendor") or "unknown")[:20], size=12,
              align="right", width=W - 16)
@@ -153,18 +176,19 @@ def draw_detail(app, h):
                  align="center", width=W)
         app.text(0, 124, "to the network, a good sign", size=11, color=cp0.DIM,
                  align="center", width=W)
-        app.hint("? what this means · esc back")
+        app.hint("p more ports · ? help · esc back")
         return
     app.text(14, 62, "PORT", size=11, color=cp0.DIM)
     app.text(78, 62, "SERVICE", size=11, color=cp0.DIM)
     y = 78
-    for p in opens[:5]:
+    for p in opens[off:off + PORT_ROWS]:
         app.text(14, y, "%d" % p["port"], size=15)
         app.text(78, y, (p["service"] or "?")[:20], size=15)
         y += 18
-    if len(opens) > 5:
-        app.text(14, y, "+%d more" % (len(opens) - 5), size=11, color=cp0.DIM)
-    app.hint("? what's open · v raw · esc back")
+    if len(opens) > PORT_ROWS:
+        app.text(200, 62, "%d-%d of %d" % (off + 1, min(len(opens), off + PORT_ROWS), len(opens)),
+                 size=11, color=cp0.DIM, align="right", width=W - 208)
+    app.hint("p more ports · ? what's open · v raw · esc")
 
 
 # ---------------------------------------------------------------- overlays
@@ -239,6 +263,26 @@ def main():
     prog = {"done": 0, "total": 0, "ip": None}
     tick = 0
 
+    host = None                    # the device on the detail screen
+    off = 0                        # its first port shown
+    single = False                 # host was typed, not found by the scan
+    back = "idle"                  # where a cancelled port check returns to
+    cancel = None
+    label, started = "", 0.0
+
+    def ask_ports(h):
+        """Pick a port set and check host h with naabu in the background."""
+        nonlocal job, raw, cancel, label, started, back, screen, host
+        i = app.menu([s[0] for s in PORT_SETS], title="ports on " + h["ip"][:20],
+                     hint="enter check it (yours only)  esc back")
+        if i is None:
+            return False
+        host, back, label = h, screen, PORT_SETS[i][0]
+        raw, cancel, started = [], threading.Event(), time.monotonic()
+        job = app.background(S.naabu_ports, h["ip"], PORT_SETS[i][1], raw, cancel)
+        screen = "ports"
+        return True
+
     def start_scan():
         nonlocal job, raw, prog
         raw = []
@@ -256,14 +300,27 @@ def main():
             job = None
             screen = S.next_screen("scanning", "done")     # -> results
 
+        if screen == "ports" and job is not None and job.get("done"):
+            res = job.get("result") or {}
+            err = job.get("error") or res.get("error")
+            job = None
+            if res:
+                host["open"] = S.merge_ports(host["open"], res["ports"])
+                if hosts and not single:
+                    report = A.assess(hosts)
+            if err:
+                app.message(err + ("\n\nThe ports found before that are kept."
+                                   if res.get("ports") else ""), title="port check")
+            off = 0
+            screen = "detail" if (res.get("ports") or not err or back == "detail") else back
+
         for k in app.keys(0.08):
             n = k.name
             if n in ("?", "help"):
                 if screen == "report" and report:
                     show_report_help(app, report, rsel)
                 else:
-                    show_help(app, screen, hosts[sel] if (screen == "detail" and hosts)
-                              else None)
+                    show_help(app, screen, host if screen == "detail" else None)
                 continue
             if n == "v" and screen in ("results", "detail"):
                 show_raw(app, raw)
@@ -273,6 +330,19 @@ def main():
                 if n == "space":
                     start_scan()
                     screen = S.next_screen("idle", "scan")      # -> scanning
+                elif n == "p":
+                    text = app.input("host to check (yours): IP or name", "")
+                    if text:
+                        try:
+                            h = {"ip": S.one_host(text), "mac": "", "vendor": "typed host", "open": []}
+                            single = ask_ports(h) or single
+                        except ValueError as e:
+                            app.message(str(e), title="check the host")
+            elif screen == "ports":
+                if n in ("esc", "del"):
+                    cancel.set()
+                    job = None
+                    screen = back
             elif screen == "scanning":
                 if n in ("esc", "del"):
                     job = None                                   # drop the result
@@ -283,6 +353,7 @@ def main():
                 elif n in ("up", "k"):
                     sel = max(0, sel - 1)
                 elif n == "enter" and hosts:
+                    host, off, single = hosts[sel], 0, False
                     screen = S.next_screen("results", "open")   # -> detail
                 elif n == "tab" and report:
                     screen = "report"                           # device list <-> grade
@@ -304,13 +375,20 @@ def main():
                     for idx, h in enumerate(hosts):             # jump to that device
                         if h.get("ip") == ip:
                             sel = idx
+                            host, off, single = h, 0, False
                             screen = "detail"
                             break
                 elif n in ("esc", "del"):
                     screen = "idle"
             elif screen == "detail":
                 if n in ("esc", "del", "left"):
-                    screen = S.next_screen("detail", "back")    # -> results
+                    screen = "idle" if single else S.next_screen("detail", "back")
+                elif n == "p":
+                    ask_ports(host)
+                elif n in ("down", "j"):
+                    off = max(0, min(off + 1, len(host["open"]) - PORT_ROWS))
+                elif n in ("up", "k"):
+                    off = max(0, off - 1)
 
         if not app.running:
             break
@@ -326,8 +404,13 @@ def main():
         elif screen == "report":
             draw_report(app, report, rsel)
         elif screen == "detail":
-            draw_detail(app, hosts[sel])
+            draw_detail(app, host, off)
+        elif screen == "ports":
+            draw_ports(app, host["ip"], label, time.monotonic() - started, tick)
         app.show()
+    if cancel is not None:
+        cancel.set()
+    S.stop_all()
 
 
 if __name__ == "__main__":

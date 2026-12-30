@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 # cp0-saved: headless JSON CLI for the saved app (the cp0 CLI convention).
-# Installs as a symlink: ln -sf ~/apps/loot/cp0-saved ~/.local/bin/cp0-loot
-exec python3 "$HOME/apps/loot/cli.py" "$@"
+# Installs as a symlink: ln -sf ~/apps/saved/cp0-saved ~/.local/bin/cp0-saved
+exec python3 "$HOME/apps/saved/cli.py" "$@"

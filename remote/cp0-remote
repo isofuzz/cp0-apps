@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 # cp0-remote: headless JSON CLI for the remote app (the cp0 CLI convention).
-# Installs as a symlink: ln -sf ~/apps/ir/cp0-remote ~/.local/bin/cp0-ir
-exec python3 "$HOME/apps/ir/cli.py" "$@"
+# Installs as a symlink: ln -sf ~/apps/remote/cp0-remote ~/.local/bin/cp0-remote
+exec python3 "$HOME/apps/remote/cli.py" "$@"

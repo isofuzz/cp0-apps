@@ -48,7 +48,7 @@ Run the pair to see both sides of the same attack.
 | capture | Wi-Fi recon + handshake/PMKID capture | attackwatch; WPA3/PMF |
 | uhfrfid | UHF RFID read / write / clone / kill | check the factory TID, not just the EPC |
 | passrecover | offline hash/file password cracking | a long, random passphrase |
-| kali | launcher into the CLI security tools | the device's detector/monitor apps |
+| kali | launcher into the CLI security tools (retired from the home screen, code kept) | the device's detector/monitor apps |
 
 The defensive apps (attackwatch, clonewatch, floodwatch, lanwatch, usbcheck, skimmer,
 bugsweep, cellwatch, nearby, findcam, trackers, opsec) and the passive

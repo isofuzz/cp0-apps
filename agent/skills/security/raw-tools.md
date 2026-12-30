@@ -26,6 +26,13 @@ has a `present` flag). Run most scans with `sudo`. **Own gear only.**
 ## Web (own site/app)
 - `whatweb`, `sslscan` (TLS), `nikto -h <url>`, `gobuster`/`ffuf` (dirs),
   `sqlmap` (SQLi), `commix` (command injection), `wpscan` if present.
+- User-installed in `~/.local/bin` (2026-12-29): `nuclei -u <url> -ni -nc -silent -t
+  ~/nuclei-templates/http/<dir>` (always `-ni`; the whole tree is too slow here,
+  pick a directory: about 0.1 s per template file), `katana -u <url> -d 2 -c 3 -rl 10
+  -silent -nc`, `dalfox scan --no-color -S -f plain -r 20 --skip-mining <url?p=1>`,
+  `httpx -u <url> -sc -title -server -td -nc -t 5` (~20 s), `naabu -host <ip> -tp 100
+  -no-stdin -Pn`, `subfinder -d <public domain> -silent -nc -max-time 1`. The
+  `cp0-tool` wrappers above run these with the safe defaults.
 
 ## Exploit lookup
 - `searchsploit <term>` (Exploit-DB, offline). `-x <id>` shows the code, `-m <id>`
@@ -50,3 +57,8 @@ has a `present` flag). Run most scans with `sudo`. **Own gear only.**
 ## Not installed (heavy or Debian-conflicting) — say so plainly if asked
 metasploit, netexec, mitmproxy, kismet, wifite. Suggest the nearest wrapper or
 tool above instead.
+
+Decompilers do not fit this device either: jadx was tried on 2026-12-29 and
+removed (a 10 MB Android app ran out of memory; the Zero has 414 MB). jadx, Ghidra
+and similar reverse-engineering tools belong on a bigger machine: hand the file
+over there. Java itself stays only because `patator` needs it.

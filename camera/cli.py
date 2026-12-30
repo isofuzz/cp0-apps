@@ -7,6 +7,7 @@ Prints one JSON object and exits non-zero on failure.
     cp0-camera state                 # mode, look, saved settings, what auto chose, limits
     cp0-camera looks                 # the available looks + one-line descriptions
     cp0-camera snap [--look X] [--auto]   # capture a still to ~/Pictures, print its path
+    cp0-camera orient [--watch]      # live IMU orientation (hold each way to calibrate orient.py)
     cp0-camera selftest              # headless assertions on the look/control/capture logic
 
 snap uses the app's saved exposure settings (~/.config/cp0/camera.json) unless
@@ -142,6 +143,18 @@ def _selftest(C):
     co.reset_opt("tint")
     ck("reset_opt restores the default", co.opt_value("tint") == "grey")
 
+    # orientation math (orient.py): snap-to-quarter, flat-hold, hysteresis, rotate
+    import contextlib
+    import io as _io
+    import orient
+    try:
+        with contextlib.redirect_stdout(_io.StringIO()):
+            orient._selftest()
+        ok = True
+    except AssertionError:
+        ok = False
+    ck("orient math selftest (snap, flat-hold, hysteresis, rotate)", ok)
+
     # settings: cleaning, stepping, formatting, auto/reset
     d = C.clean({"ev": "x", "iso": True, "wb": "nope", "shutter": 0.5, "bogus": 1})
     ck("clean drops bad values", d["ev"] == 0 and d["iso"] == 0 and d["wb"] == "auto"
@@ -210,6 +223,9 @@ def _selftest(C):
     ck("sound defaults on", C.load_config(os.path.join(d, "none.json"))["sound"] is True)
     C.save_config({"settings": {}, "look": "color", "sound": False}, conf)
     ck("sound round trips off", C.load_config(conf)["sound"] is False)
+    ck("autorotate defaults on", C.load_config(os.path.join(d, "none.json"))["autorotate"] is True)
+    C.save_config({"settings": {}, "look": "color", "autorotate": False}, conf)
+    ck("autorotate round trips off", C.load_config(conf)["autorotate"] is False)
     C.save_config({"settings": {}, "look": "gameboy",
                    "look_opts": {"gameboy": {"shades": 2, "tint": "green"}, "bogus": {"x": 1}}}, conf)
     lo = C.load_config(conf)["look_opts"]
@@ -236,6 +252,20 @@ def _selftest(C):
     # snap honours an explicit look override
     p2 = cam.snap(look="invert", path=os.path.join(d, "ov.jpg"))
     ck("snap --look override", os.path.exists(p2))
+    # autorotate: snap() reads the IMU at the shutter, even with no preview loop
+    # (cp0-camera snap). The bare snap below is the FIRST sensor read on this
+    # camera -- nothing primed the cached orientation -- so a portrait result
+    # proves snap() read the IMU itself (the old cached-only snap fails here).
+    cr = C.Camera(preview_size=(40, 30), look="color", sample=True).start()
+    ck("orientation starts native (0)", cr.orientation == 0)
+    cr._sensor = lambda: {"ax": 0.0, "ay": 9.0, "az": 1.5}     # held in a portrait grip
+    with Image.open(cr.snap(path=os.path.join(d, "rot.jpg"))) as im:   # no preview()/track first
+        ck("a bare snap reads the IMU and saves portrait", im.size[0] < im.size[1])
+    ck("the bare snap set orientation from the IMU", cr.orientation in (90, 270))
+    cr.autorotate = False
+    with Image.open(cr.snap(path=os.path.join(d, "flat.jpg"))) as im:
+        ck("autorotate off keeps the still landscape", im.size[0] > im.size[1])
+    cr.close()
     # look cycling wraps, and the strange looks only join once found
     cam.set_look(C.LOOKS[-1])
     ck("cycle_look wraps", cam.cycle_look() == C.LOOKS[0])
@@ -349,6 +379,9 @@ def main():
     sub.add_parser("state")
     sub.add_parser("looks")
     sub.add_parser("selftest")
+    op = sub.add_parser("orient", help="live IMU orientation (hold the device each way to calibrate)")
+    op.add_argument("--watch", action="store_true", help="stream one JSON line per read")
+    op.add_argument("--hz", type=float, default=4.0)
     sp = sub.add_parser("snap")
     sp.add_argument("--look", default=None)
     sp.add_argument("--auto", action="store_true", help="ignore the saved exposure settings")
@@ -377,9 +410,37 @@ def main():
                 cfg = C.load_config()
                 cam = C.Camera(look=look or "mono",
                                settings=None if a.auto else cfg["settings"]).start()
+                cam.autorotate = cfg["autorotate"]      # honour the saved auto-rotate toggle
                 path = cam.snap(look=look)
-                d = {"ok": True, "path": path, "look": look or cam.look, "mode": cam.mode()}
+                d = {"ok": True, "path": path, "look": look or cam.look,
+                     "mode": cam.mode(), "orientation": cam.orientation}
                 cam.close()
+        elif a.cmd == "orient":
+            import imu_read
+            import orient
+            imu = imu_read.Imu()
+            imu.start()
+
+            def sample():
+                r = imu.read()
+                if not r:
+                    return {"ok": False, "error": "no IMU"}
+                ax, ay, az = r["accel"]["x"], r["accel"]["y"], r["accel"]["z"]
+                o = orient.orientation_from(ax, ay, az)
+                return {"ok": True, "accel": {"x": round(ax, 3), "y": round(ay, 3), "z": round(az, 3)},
+                        "cw": round(orient.device_cw(ax, ay), 1), "orientation": o,
+                        "down": orient.down_edge(o) if o is not None else None}
+
+            if a.watch:
+                period = 1.0 / max(0.2, a.hz)
+                try:
+                    while True:
+                        print(json.dumps(sample()), flush=True)
+                        time.sleep(period)
+                except KeyboardInterrupt:
+                    pass
+                return
+            d = sample()
         elif a.cmd == "selftest":
             d = _selftest(C)
         else:  # pragma: no cover

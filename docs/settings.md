@@ -247,6 +247,7 @@ account or person; read a setting and turn the feature off when it's missing.
 
 | name | what | example / default |
 |---|---|---|
+| `LOCAL_SUFFIXES` | Your own private name suffixes (tailnet, homelab), space separated; names under them are never sent to internet lookups | `lab tailnet` |
 | `SHODAN_KEY` (secret) | Shodan API key for fuller host lookups; without it the free InternetDB lookup is used | `cp0-secret set SHODAN_KEY` |
 
 ## map
@@ -449,6 +450,7 @@ account or person; read a setting and turn the feature off when it's missing.
 | `WARDRIVE_UNITS` | Distance units on screen | (default `metric`) one of `metric`, `imperial` |
 | `WARDRIVE_BLE` | 0 turns off Bluetooth logging | (default `1`) one of `0`, `1` |
 | `WARDRIVE_ALERT_SOUND` | 0 silences the beep when a watchlist network shows up | (default `1`) one of `0`, `1` |
+| `WARDRIVE_HOME_M` | Meters around home (the LOCATION setting) and a run's start and end that a WiGLE upload leaves out (100 to 5000) | (default `400`) |
 | `wigle` (secret) | WiGLE API name and token as name:token, for uploading runs: on wigle.net, Account > API Token | `cp0-secret set wigle` |
 
 ## weather

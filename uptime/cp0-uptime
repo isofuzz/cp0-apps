@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 # cp0-uptime: JSON CLI for the uptime app.
-# Installs as a symlink: ln -sf ~/apps/pulse/cp0-uptime ~/.local/bin/cp0-pulse
-exec python3 "$HOME/apps/pulse/cli.py" "$@"
+# Installs as a symlink: ln -sf ~/apps/uptime/cp0-uptime ~/.local/bin/cp0-uptime
+exec python3 "$HOME/apps/uptime/cli.py" "$@"

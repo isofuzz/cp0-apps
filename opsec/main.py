@@ -1,20 +1,25 @@
 #!/usr/bin/env python3
 """opsec: what does the Zero itself give away? Audit, one-key fixes, travel mode.
 
-  summary   score ("3 leaks") and the seven checks, each ok / info / LEAK
+  summary   score ("3 leaks") and every check, worst first: LEAK, CHECK
+            (look at this yourself), info, ok
   detail    enter on a check: why it matters in plain words, what was found;
             enter again offers the fix (confirm first)
   t         travel mode: quiet bluetooth, avahi off, every saved Wi-Fi profile
             to a per-network random MAC and no DHCP hostname (confirm first)
   h         home mode: revert exactly what travel mode changed
+  s         silent mode: every transmitter off (Wi-Fi, Bluetooth, LoRa); s
+            again puts them back (confirm first)
+  p         power off, which seals the encrypted folders (confirm first)
   r         re-run the audit        ? what this is        esc back / quit
 
 Prior values are saved to ~/.local/share/opsec/state.json before anything
 changes. Never touches tailscale, ssh, the firewall, or the active connection's
-link (profile edits apply on the next connect).
+link (profile edits apply on the next connect), except silent mode, which is
+there to take the Zero off the air.
 
 Preview:
-    tools/cp0-preview apps/opsec "wait:1 enter esc t y wait:1 esc h y esc"
+    tools/cp0-preview apps/opsec "wait:1 enter esc t y wait:1 esc h y esc s y esc s y esc"
 """
 import os
 import sys
@@ -31,29 +36,40 @@ TOP, LINE_H, BOTTOM = 29, 14, H - 20
 ABOUT = (
     "opsec checks what the Zero ITSELF gives away -- over the air and on any "
     "network it joins. A counter-surveillance tool shouldn't be a beacon.\n\n"
-    "It looks at seven things: Bluetooth (discoverable, pairable, a name that "
+    "On the air and on networks it looks at Bluetooth (discoverable, pairable, a name that "
     "says what it is), Wi-Fi scan MACs, every saved Wi-Fi network (real MAC, "
     "hidden SSIDs it probes for everywhere, DHCP sending the hostname), mDNS "
     "(avahi announcing it by name), services listening on the LAN, Meshtastic on "
-    "the air, and the hostname.\n\n"
-    "LEAK: it's giving something away now. info: worth knowing, no action "
-    "needed. ok: quiet.\n\n"
+    "the air, the hostname, and which transmitters are on.\n\n"
+    "In someone else's hands: whether your folders are encrypted and closed, and "
+    "whether the boot files changed. The system can't be encrypted, so someone "
+    "with the card could plant code that steals your passphrase. Open 'boot files' "
+    "once and remember them while you trust them; after that, a change shows up "
+    "here. Updates change them too. It also says when the agent uses a cloud model.\n\n"
+    "LEAK: it's giving something away now. CHECK: look at this yourself. info: "
+    "worth knowing, no action needed. ok: quiet.\n\n"
+    "SILENT MODE turns Wi-Fi, Bluetooth and the LoRa daemon off, so nothing can "
+    "hear or locate the Zero. It drops the network, Tailscale and SSH too. The SDR "
+    "and GPS keep working: they only listen. s again puts back what was on. A "
+    "restart brings Wi-Fi and LoRa back; press s then to restore the rest.\n\n"
     "A check's page explains it and offers a fix when one is safe. TRAVEL "
     "MODE: Bluetooth hidden + not pairable + a generic name (it stays on, so "
     "trackers/floodwatch/skimmer can still scan), avahi off, every saved Wi-Fi "
     "profile gets its own random MAC per network and stops sending the hostname. "
     "HOME MODE puts back exactly what travel mode changed.\n\n"
-    "Wi-Fi profile changes apply the next time it connects; opsec never drops or "
-    "reconnects the current connection. It never touches Tailscale, ssh or the "
-    "firewall. Before changing anything it saves the old values to "
+    "Wi-Fi profile changes apply the next time it connects; except for silent "
+    "mode, opsec never drops the current connection. It never touches Tailscale, "
+    "ssh or the firewall. Before changing anything it saves the old values to "
     "~/.local/share/opsec/state.json."
 )
 
 KEYS = [("up/down", "pick a check"), ("enter", "explain it, fix it"),
         ("t", "travel mode (go quiet)"), ("h", "home mode (undo travel)"),
-        ("r", "rescan")]
+        ("s", "silent mode (radios off), or back on"),
+        ("p", "power off and seal your folders"), ("r", "rescan")]
 
-MARK = {O.OK: "ok", O.INFO: "info", O.LEAK: "LEAK"}
+MARK = {O.OK: "ok", O.INFO: "info", O.LEAK: "LEAK", O.CHECK: "CHECK"}
+ROW_H, ROWS = 17, 7
 
 
 def trunc(app, s, width, size):
@@ -64,16 +80,22 @@ def trunc(app, s, width, size):
     return s + "…"
 
 
-def score_text(checks, travel):
-    n = O.leaks(checks)
-    s = "clean" if n == 0 else "%d leak%s" % (n, "" if n == 1 else "s")
-    return ("travel · " + s) if travel else s
+def score_text(checks, travel, silent=False):
+    n, m = O.leaks(checks), O.to_check(checks)
+    bits = [w for w, on in (("silent", silent), ("travel", travel)) if on]
+    if n:
+        bits.append("%d leak%s" % (n, "" if n == 1 else "s"))
+    if m:
+        bits.append("%d to check" % m)
+    if not n and not m:
+        bits.append("clean")
+    return " · ".join(bits)
 
 
 def draw_mark(app, verdict, right, y, on):
-    """ok / info in text, LEAK as a reversed pill. Returns its left x."""
+    """ok / info in text, LEAK and CHECK as a reversed pill. Returns its left x."""
     label = MARK[verdict]
-    if verdict == O.LEAK:
+    if verdict in (O.LEAK, O.CHECK):
         w = app.text_width(label, 11, True) + 8
         x = right - w
         app.rect(x, y, w, 14, fill=BLACK if on else WHITE)
@@ -85,23 +107,30 @@ def draw_mark(app, verdict, right, y, on):
     return right - w
 
 
-def draw_summary(app, op, sel):
+def draw_summary(app, op, checks, sel, top):
+    """The checks, worst first. Returns the first row shown."""
     app.clear()
-    app.title("opsec", right=score_text(op.checks, op.travel_on))
-    row_h = 17
-    for i, c in enumerate(op.checks):
-        y = 27 + i * row_h
-        on = i == sel
+    app.title("opsec", right=score_text(op.checks, op.travel_on, op.silent_on))
+    top = max(sel - ROWS + 1, min(top, sel))
+    for i, c in enumerate(checks[top:top + ROWS]):
+        y = 27 + i * ROW_H
+        on = top + i == sel
         if on:
-            app.rect(4, y, W - 8, row_h - 1, fill=WHITE)
+            app.rect(4, y, W - 12, ROW_H - 1, fill=WHITE)
         fg = BLACK if on else WHITE
         app.text(10, y + 1, c["title"], size=13, color=fg)
-        mx = draw_mark(app, c["verdict"], W - 10, y + 1, on)
+        mx = draw_mark(app, c["verdict"], W - 14, y + 1, on)
         sx = 122
         app.text(sx, y + 2, trunc(app, c["summary"], mx - sx - 8, 12), size=12,
                  color=BLACK if on else GREY)
-    app.hint("enter · %s · r rescan · ? · esc" % ("h home mode" if op.travel_on else "t travel mode"))
+    if len(checks) > ROWS:                         # scroll bar
+        avail = ROWS * ROW_H
+        h = avail * ROWS // len(checks)
+        app.rect(W - 3, 27 + (avail - h) * top // (len(checks) - ROWS), 2, h, fill=GREY)
+    app.hint("enter · %s · %s · p off · ?" % ("h home" if op.travel_on else "t travel",
+                                              "s radios on" if op.silent_on else "s silent"))
     app.show()
+    return top
 
 
 def draw_lines(app, title, right, lines, top, hint):
@@ -132,11 +161,11 @@ def wrapped(app, text, color=WHITE, bold=False, indent=""):
 
 
 def detail_lines(app, c):
-    lines = wrapped(app, c["why"])
-    if c["items"]:
-        lines.append(("", WHITE, False))
-        for it in c["items"]:
-            lines += wrapped(app, it, GREY, indent="· ")
+    why = wrapped(app, c["why"])
+    found = [ln for it in c["items"] for ln in wrapped(app, it, GREY, indent="· ")]
+    if c["verdict"] == O.CHECK:                     # what to look at comes first
+        why, found = [ln[:1] + (WHITE,) + ln[2:] for ln in found], why
+    lines = why + ([("", WHITE, False)] + found if found else [])
     if c["fixes"]:
         lines.append(("", WHITE, False))
         for f in c["fixes"]:
@@ -222,33 +251,40 @@ def main():
             app.message("audit failed:\n" + err, title="opsec")
 
     rescan()
-    sel, dirty = 0, True
+    cur, top, dirty = None, 0, True                 # cur: the selected check's id
     while app.running:
         app.esc_quits = True
         if not op.checks:
             app.message("No audit results.", title="opsec")
             break
+        checks = O.worst_first(op.checks)
+        sel = next((i for i, c in enumerate(checks) if c["id"] == cur), 0)
         if dirty:                                   # redraw only after a key
-            draw_summary(app, op, sel)
+            top = draw_summary(app, op, checks, sel, top)
             dirty = False
         for k in app.keys(0.3):
             app.esc_quits = False
             dirty = True
             if k.name == "up":
-                sel = (sel - 1) % len(op.checks)
+                cur = checks[(sel - 1) % len(checks)]["id"]
             elif k.name == "down":
-                sel = (sel + 1) % len(op.checks)
+                cur = checks[(sel + 1) % len(checks)]["id"]
             elif k.name == "r":
                 rescan()
             elif k.name in ("?", "help"):
                 app.message(ABOUT, title="opsec  about", keys=KEYS)
             elif k.name == "enter":
-                show_detail(app, op, op.checks[sel])
+                cur = checks[sel]["id"]
+                show_detail(app, op, checks[sel])
             elif k.name in ("t", "h"):
                 if op.travel_on:
                     do_home(app, op)
                 elif k.name == "t":
                     do_travel(app, op)
+            elif k.name == "s":
+                do_silent(app, op)
+            elif k.name == "p":
+                do_power_off(app, op)
             break                                   # redraw after each key
 
 
@@ -269,7 +305,8 @@ def show_detail(app, op, c):
                 continue
             fix = fixes[i]
         descs = [O.describe(ch) for ch in fix["changes"]]
-        if not confirm(app, "fix?", confirm_lines(app, fix["label"], descs, fix["note"]),
+        if not confirm(app, "fix?", confirm_lines(app, fix["label"], fix.get("about") or descs,
+                                                   fix["note"]),
                        len(descs)):
             continue
         res, err = run_job(app, "applying…", op.apply_fix, fix)
@@ -320,6 +357,40 @@ def do_home(app, op):
     extra = [] if not op.travel_on else ["some values didn't restore; h tries again."]
     show_result(app, res, extra)
     run_job(app, "re-auditing…", op.run_audit)
+
+
+def do_silent(app, op):
+    """Every transmitter off, or back on. The one thing here that drops the
+    network, so it always asks first."""
+    going = not op.silent_on
+    plan = op.plan_silent() if going else op.plan_unsilent()
+    descs = [O.describe(ch, reverse=not going) for ch in plan]
+    if going and not plan:
+        app.message("Nothing is transmitting: every radio is already off.", title="silent mode")
+        return
+    head, note = (("silent mode turns off:", "This drops Wi-Fi, Tailscale and SSH until you "
+                   "press s again. The SDR and GPS keep working: they only listen.")
+                  if going else ("put the radios back:", "Wi-Fi rejoins by itself in a few seconds."))
+    if not confirm(app, "silent mode?" if going else "radios on?",
+                   confirm_lines(app, head, descs, note), len(descs)):
+        return
+    res, err = run_job(app, "going silent…" if going else "restoring…",
+                       op.silent if going else op.unsilent)
+    res = res or [{"ok": False, "err": err or "failed", "text": "silent mode"}]
+    if any(not r["ok"] for r in res):
+        show_result(app, res, ["not everything took: something may still be transmitting."
+                               if going else "some radios didn't come back; s tries again."])
+    run_job(app, "re-auditing…", op.run_audit)
+
+
+def do_power_off(app, op):
+    if app.menu(["cancel", "power off now"], title="power off and seal?", selected=0) != 1:
+        return
+    err = op.power_off()
+    if err:
+        app.message("couldn't power off: " + err, title="opsec")
+    else:
+        app.busy("powering off…")
 
 
 if __name__ == "__main__":

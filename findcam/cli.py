@@ -568,11 +568,14 @@ def _renders(ck, M, st):
         ("near no list", lambda: M.draw_near(app, None, fix, 0, "gpsd")),
         ("near downloading", lambda: M.draw_near(app, None, None, 0, "gpsd",
                                                  busy="downloading 2.1 MB")),
-    ] + [("detail %s" % d["name"], (lambda d=d: M.draw_detail(app, d, st))) for d in flagged] + [
+    ] + [("hand %s" % h[0], (lambda i=i: M.draw_hand(app, i, {0, i}))) for i, h in enumerate(
+        S.HAND_STEPS)] + [("detail %s" % d["name"], (lambda d=d: M.draw_detail(app, d, st))) for d in flagged] + [
         ("locate", lambda: M.draw_locate(app, sta, reading, False)),
         ("locate waiting", lambda: M.draw_locate(app, flagged[0],
                                                  dict(reading, rssi=None, hist=[]), True)),
     ]
+    ck("hand: every step's text fits in 4 lines",
+       all(len(app.wrap(h[2], cp0.W - 16, 13)) <= 4 for h in S.HAND_STEPS))
     for name, fn in screens:
         try:
             with contextlib.redirect_stdout(io.StringIO()):

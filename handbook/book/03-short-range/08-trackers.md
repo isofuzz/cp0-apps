@@ -36,6 +36,8 @@ Most trackers identify themselves in their adverts. Find My tags, including thir
 
 That is the test the `trackers` app applies. It records when each BLE device first appeared, in how many rounds it was heard and how strong it was. About once a minute it notes which Wi-Fi networks are around, and the GPS position if the LoRa cap has a fix, to tell whether the Zero has moved. A device present for five minutes, or four if it is a known tracker type, in at least 60% of the rounds, with a steady signal, while the Zero moved, is marked FOLLOWING.
 
+Tags also change their address, some every quarter of an hour, and home-made ones can do it every minute. Each new address looks like a stranger who has only just arrived. When a tag goes quiet and exactly one new tag of the same type appears in its place at a similar strength, the app treats the two as one and carries the history over. With two candidates it joins neither, because a wrong guess would turn a passer-by into a follower.
+
 ## Checking for a tracker
 
 iPhones raise an alert by themselves. Android phones from version 6.0 raise the same cross-platform alert, and their unknown-tracker settings also offer a manual scan. Apple's Tracker Detect app for Android and AirGuard, from the TU Darmstadt group, scan on demand. An alert usually offers to make the tag play its sound, which is the fastest way to find it.

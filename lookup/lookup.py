@@ -5,7 +5,7 @@ Replaces four terminal tools (my-ports, dns, whois, trace) whose output
 overflowed the 40x9 terminal. main.py (screens) and cli.py (JSON CLI) both
 import this module; it does no drawing.
 
-Five lookups:
+Seven lookups:
   my info  this device's IP, gateway, DNS servers and the ports it is listening
            on. Needs no target.
   dns      resolve a name to its IP addresses.
@@ -14,11 +14,18 @@ Five lookups:
   shodan   what Shodan's public scan data lists as exposed on an IP or host:
            open ports, services, CVEs, hostnames, tags. It asks Shodan, not the
            target, and never scans anything itself.
+  subs     a public domain's subdomains as public sources (certificate logs,
+           DNS records, search engines) list them. It asks those sources, not
+           the domain, and refuses local names before anything is sent: they
+           stay on this device.
+  exploits published exploits for a product, version or CVE, from the copy of
+           Exploit-DB on this device (searchsploit). Contacts nothing.
 
 They run standard tools (`ip`, `ss`, `dig`/`getent`, `whois`, `traceroute`/
-`tracepath`). A missing tool gives an empty result instead of an error. Only the
-name or host you enter is contacted; my info is local. shodan contacts only
-Shodan (the free InternetDB, or the full API when SHODAN_KEY is saved).
+`tracepath`, `subfinder` from PATH or ~/.local/bin). A missing tool gives an
+empty result instead of an error. Only the name or host you enter is contacted;
+my info is local. shodan contacts only Shodan (the free InternetDB, or the full
+API when SHODAN_KEY is saved); subs contacts only its public sources.
 
 Headless without CP0_REAL=1 (desktop, cp0-preview, selftest) it returns sample
 results so every screen renders without network or tools. CP0_FAKE=1 forces
@@ -50,8 +57,8 @@ def _fake():
 
 FAKE = _fake()
 
-ACTIONS = ["my info", "dns", "whois", "trace", "shodan"]
-NEEDS_TARGET = {"dns", "whois", "trace", "shodan"}
+ACTIONS = ["my info", "dns", "whois", "trace", "subs", "exploits", "shodan"]
+NEEDS_TARGET = {"dns", "whois", "trace", "subs", "exploits", "shodan"}
 
 INTERNETDB_URL = "https://internetdb.shodan.io/%s"
 SHODAN_HOST_URL = "https://api.shodan.io/shodan/host/%s?key=%s"
@@ -78,6 +85,17 @@ HELP = {
               "target instead of typing, or choose 'type an address'. "
               "Only look up hosts "
               "you own or are authorized to assess.",
+    "exploits": "Searches a copy of Exploit-DB on this device for published "
+                "exploits. Type a product and version, such as apache 2.4.49, "
+                "or a CVE number. Nothing is sent anywhere. A match means an "
+                "exploit was published for something like it: check the version "
+                "in the title against yours. No match does not mean safe.",
+    "subs": "Lists the subdomains of a domain that public sources (certificate "
+             "logs, DNS records, search engines) know about, such as mail. or "
+             "dev. hosts. This asks those sources, not the domain's servers, "
+             "and scans nothing. It takes a public domain only: local names "
+             "stay on this device. Only look up domains you own or are "
+             "authorized to assess.",
 }
 
 
@@ -108,14 +126,85 @@ def valid_target(s):
     return bool(_HOSTISH.match((s or "").strip()))
 
 
+_TERM = re.compile(r"^[A-Za-z0-9][A-Za-z0-9 ._:/+-]{1,47}$")
+
+
+def valid_input(action, s):
+    """Can `action` run on what was typed? exploits takes words, the rest a host."""
+    return bool(_TERM.match((s or "").strip())) if action == "exploits" else valid_target(s)
+
+
+# Suffixes that name a private network or are reserved for local use (RFC 6761,
+# 6762 and 8375, plus the usual home-LAN ones). A lookup that asks the internet
+# refuses them: local names stay on this device, nothing about them goes out.
+_LOCAL_SUFFIXES = ("local", "lan", "home", "home.arpa", "internal", "test", "example",
+                   "invalid", "localhost", "onion")
+
+
+def _local_suffixes():
+    """The built-in list plus your own private suffixes (setting LOCAL_SUFFIXES,
+    space or comma separated, e.g. the names your tailnet or homelab uses)."""
+    extra = os.environ.get("CP0_LOCAL_SUFFIXES")
+    if extra is None:
+        try:
+            import sys
+            sys.path.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "sdk", "python"))
+            import cp0conf
+            extra = cp0conf.setting("LOCAL_SUFFIXES", "")
+        except Exception:
+            extra = ""
+    mine = tuple(s.strip(" .").lower() for s in re.split(r"[\s,]+", extra or "") if s.strip(" ."))
+    return _LOCAL_SUFFIXES + mine
+_PUBLIC_SUFFIX = re.compile(r"^(?:[a-z]{2,63}|xn--[a-z0-9-]{2,59})$")   # a TLD's shape
+_DNS_LABEL = re.compile(r"^[a-z0-9_](?:[a-z0-9_-]{0,61}[a-z0-9_])?$")
+
+
+def public_domain(s):
+    """A public domain name, lowercased and without its final dot: at least two
+    labels under one that looks like a public suffix. ValueError for anything
+    else: an IP address, a single-label name, a name under a local-use suffix
+    (.local, .lan, .home.arpa, .internal, your LOCAL_SUFFIXES, ...), or a shape a domain
+    cannot have. Local names stay on this device: refusing one here, before
+    anything is sent, is the point."""
+    t = (s or "").strip().lower().rstrip(".")
+    # an IP literal, IPv4 or IPv6, before anything else (also 999.1.1.1 and such)
+    if ":" in t or (t and t.replace(".", "").isdigit()):
+        raise ValueError("an IP address is not a domain name; local names stay on this device "
+                         "and nothing about them is sent to the internet")
+    if not valid_target(t):
+        raise ValueError("type a domain name, such as example.com")
+    labels = t.split(".")
+    if len(labels) < 2 or any(t == suf or t.endswith("." + suf) for suf in _local_suffixes()):
+        raise ValueError("%s is a local or private name; local names stay on this device "
+                         "and nothing about them is sent to the internet" % t)
+    if len(t) > 253 or not all(_DNS_LABEL.match(lb) for lb in labels):
+        raise ValueError("type a domain name, such as example.com")
+    if not _PUBLIC_SUFFIX.match(labels[-1]):
+        raise ValueError("%s has no public suffix; type a public domain such as example.com" % t)
+    return t
+
+
 # ---------------------------------------------------------------- tool runner
+def _exe(tool):
+    """How to run `tool`: its name when PATH has it, its full path when only
+    ~/.local/bin has it (user-installed tools such as subfinder; a non-login
+    shell's PATH can miss that folder), else None."""
+    if shutil.which(tool):
+        return tool
+    p = os.path.join(os.path.expanduser("~/.local/bin"), tool)
+    if os.path.isfile(p) and os.access(p, os.X_OK):
+        return p
+    return None
+
+
 def have(tool):
-    return FAKE or shutil.which(tool) is not None or shutil.which("gh0st") is not None
+    return FAKE or _exe(tool) is not None or shutil.which("gh0st") is not None
 
 
 def _argv(tool, args):
-    if shutil.which(tool):
-        return [tool] + args
+    exe = _exe(tool)
+    if exe:
+        return [exe] + args
     if shutil.which("gh0st"):
         return ["gh0st", "kali", "--", tool] + args
     return None
@@ -130,6 +219,18 @@ def _run(tool, args, timeout=15):
         return subprocess.run(argv, capture_output=True, text=True, timeout=timeout).stdout
     except Exception:  # noqa: BLE001
         return ""
+
+
+def _run_rc(argv, timeout):
+    """Run one argv list: (rc, stdout, stderr); never raises. rc 124 = timed out,
+    126 = it could not start."""
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
+        return r.returncode, r.stdout, r.stderr
+    except subprocess.TimeoutExpired:
+        return 124, "", "timeout"
+    except OSError:
+        return 126, "", "could not start"
 
 
 # ---------------------------------------------------------------- sample data
@@ -167,7 +268,11 @@ _FAKE_RAW = {
     "dns": "; <<>> dig example.com <<>>\nexample.com. 3600 IN A 93.184.216.34",
     "whois": "Domain Name: EXAMPLE.COM\nRegistrar: ICANN\nCreation Date: 1995-08-14",
     "trace": "traceroute to example.com\n 1  192.168.1.1  1.2 ms\n 4  93.184.216.34  21.7 ms",
+    "subs": "www.example.com\nmail.example.com\ndev.example.com",
 }
+# The sample subdomains: these labels in front of whatever public domain was
+# asked for, so the shape holds for any name.
+_FAKE_SUBS = ["dev", "mail", "www"]
 
 
 # ---------------------------------------------------------------- my info (local)
@@ -360,7 +465,7 @@ _PORT_INFO = {
     27017: ("mongodb", "A MongoDB database. Often found open without a login."),
 }
 
-_LAST_RAW = {"shodan": ""}
+_LAST_RAW = {"shodan": "", "subs": "", "exploits": ""}
 
 
 def port_service(port):
@@ -606,6 +711,136 @@ def shodan_candidates():
     return rows
 
 
+# ---------------------------------------------------------------- subdomains
+SUBFINDER_TIMEOUT = 60      # measured 18 s on the device; the cap is a backstop
+SUBS_MAX = 200               # names kept: the screen and the CLI stay small
+
+
+def parse_subs(text, domain):
+    """subfinder -silent output (one name per line) -> the names under `domain`,
+    sorted, unique, at most SUBS_MAX. Blank lines, lines that are not names and
+    names outside the domain are dropped."""
+    dom = "." + (domain or "").lower().rstrip(".")
+    seen = set()
+    for raw in (text or "").splitlines():
+        name = raw.strip().lower().rstrip(".")
+        if name.endswith(dom) and valid_target(name):
+            seen.add(name)
+    return sorted(seen)[:SUBS_MAX]
+
+
+def subfinder_args(domain):
+    """subfinder's flags for one passive search on `domain`: public sources
+    only, no brute force (-nW) and no extra sources (-all)."""
+    return ["-d", domain, "-silent", "-nc", "-timeout", "15", "-max-time", "1", "-t", "3"]
+
+
+def subfinder_argv(domain):
+    """argv for one subfinder run, or None when subfinder is nowhere to run
+    (see _argv: PATH or ~/.local/bin, else the Kali container)."""
+    return _argv("subfinder", subfinder_args(domain))
+
+
+def subs(domain):
+    """The subdomains of a public domain as public sources list them, found by
+    subfinder (passive: it asks certificate logs, DNS records and search
+    engines, never the domain's own servers) -> {domain, subdomains, count,
+    error}. `subdomains` is sorted, unique and at most SUBS_MAX names; none
+    found is not an error. `error` is set only when the search could not run
+    (subfinder missing, timed out or failed). ValueError, before anything is
+    sent, for a name that is not a public domain: local names stay on this
+    device. FAKE -> a sample for any public domain, nothing asked."""
+    dom = public_domain(domain)
+    out = {"domain": dom, "subdomains": [], "count": 0, "error": None}
+    if FAKE:
+        out["subdomains"] = [lb + "." + dom for lb in _FAKE_SUBS]
+        _LAST_RAW["subs"] = "\n".join(out["subdomains"])
+    else:
+        argv = subfinder_argv(dom)
+        if argv is None:
+            out["error"] = "subfinder not found"
+            return out
+        rc, so, se = _run_rc(argv, SUBFINDER_TIMEOUT)
+        _LAST_RAW["subs"] = so[:4000]
+        out["subdomains"] = parse_subs(so, dom)
+        if rc == 124:
+            out["error"] = "subfinder timed out after %d s" % SUBFINDER_TIMEOUT
+        elif rc == 126:
+            out["error"] = "subfinder not found"
+        elif rc != 0 and not out["subdomains"]:
+            last = (se.strip().splitlines() or [""])[-1][:120]
+            out["error"] = "subfinder exit %d%s" % (rc, ": " + last if last else "")
+    out["count"] = len(out["subdomains"])
+    return out
+
+
+# ---------------------------------------------------------------- exploits
+EXPLOITS_TIMEOUT = 60       # about 6 s on the device
+EXPLOITS_MAX = 60
+_FAKE_EXPLOITS = [{"Title": "Example Server 1.18 - Sample Entry", "EDB-ID": "00001",
+                   "Date_Published": "2021-01-01", "Type": "remote", "Platform": "linux",
+                   "Verified": "1", "Codes": "CVE-2021-0001", "Path": "/opt/exploitdb/sample.py"}]
+
+
+def exploits_args(term):
+    """searchsploit's flags for one search. A CVE number has its own flag."""
+    m = re.fullmatch(r"(?i)cve-(\d{4}-\d{4,})", term)
+    return ["-j", "--cve", m.group(1)] if m else ["-j"] + term.split()
+
+
+def parse_exploits(text):
+    """searchsploit -j -> [{title, id, date, type, platform, verified, codes, path}],
+    newest first, at most EXPLOITS_MAX. ValueError when it is not its report."""
+    try:
+        rows = json.loads(text, strict=False)["RESULTS_EXPLOIT"]
+        out = [{"title": r["Title"], "id": r.get("EDB-ID", ""), "date": r.get("Date_Published", ""),
+                "type": r.get("Type", ""), "platform": r.get("Platform", ""),
+                "verified": r.get("Verified") == "1",
+                "codes": [c for c in r.get("Codes", "").split(";") if c.startswith("CVE-")],
+                "path": r.get("Path", "")} for r in rows]
+    except (ValueError, KeyError, TypeError, AttributeError):
+        raise ValueError("searchsploit gave no readable answer") from None
+    out.sort(key=lambda r: r["date"], reverse=True)
+    return out[:EXPLOITS_MAX]
+
+
+def exploits(term):
+    """Published exploits matching `term` -> {term, results, count, error}. Reads
+    the local database only."""
+    term = " ".join((term or "").split())
+    out = {"term": term, "results": [], "count": 0, "error": None}
+    if not valid_input("exploits", term):
+        raise ValueError("type a product and version, or a CVE number")
+    if FAKE:
+        so = json.dumps({"RESULTS_EXPLOIT": _FAKE_EXPLOITS})
+    else:
+        argv = _argv("searchsploit", exploits_args(term))
+        rc, so, _se = _run_rc(argv, EXPLOITS_TIMEOUT) if argv else (126, "", "")
+        if rc in (124, 126):
+            out["error"] = "searchsploit timed out" if rc == 124 else "searchsploit not found"
+            return out
+    _LAST_RAW["exploits"] = so[:4000]
+    try:
+        out["results"] = parse_exploits(so)
+    except ValueError as e:
+        out["error"] = str(e)
+    out["count"] = len(out["results"])
+    return out
+
+
+def exploit_items(data):
+    """[(line, note)] for the result screen; enter shows the note."""
+    out = [("%s: %d found" % (data["term"], data["count"]), None)]
+    if data["error"]:
+        out.append(("error  " + data["error"], None))
+    for r in data["results"]:
+        out.append((r["title"], "%s\n\npublished %s · %s · %s%s\n%s\n\nThe code is on this device:\n%s" % (
+            r["title"], r["date"] or "?", r["type"], r["platform"],
+            " · tested by Exploit-DB" if r["verified"] else "",
+            ", ".join(r["codes"]) or "no CVE listed", r["path"])))
+    return out
+
+
 # ---------------------------------------------------------------- dispatch
 def run(action, target=None):
     """Run one lookup and return its structured result."""
@@ -619,6 +854,10 @@ def run(action, target=None):
         return trace(target)
     if action == "shodan":
         return exposure(target)
+    if action == "subs":
+        return subs(target)
+    if action == "exploits":
+        return exploits(target)
     return None
 
 
@@ -638,6 +877,10 @@ def raw(action, target=None):
         return raw_trace(target)
     if action == "shodan":
         return _FAKE_RAW["shodan"] if FAKE else (_LAST_RAW["shodan"] or "(no data)")
+    if action == "exploits":
+        return _LAST_RAW["exploits"] or "(no data)"
+    if action == "subs":
+        return _LAST_RAW["subs"] or (_FAKE_RAW["subs"] if FAKE else "(no data)")
     return ""
 
 

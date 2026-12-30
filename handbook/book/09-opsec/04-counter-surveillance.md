@@ -43,9 +43,9 @@ Finding a device is a decision point. Removing it tells whoever placed it that i
 Search only a room, a car or a bag of your own. Put your phone in airplane mode first.
 
 1. Open `bugsweep`, choose the **bugs** preset with `z` and `c`, and press `b` in a hallway or outside for the baseline. Then press `s` in the room. Suspects are listed by frequency and decibels above the baseline.
-2. Open `findcam` and press `space` to watch. Walk the room slowly. Anything flagged shows its reason on the right; `enter` gives the full detail, and `l` there opens the locate meter.
+2. Open `findcam` and press `space` to watch. Walk the room slowly. Anything flagged shows its reason on the right; `enter` gives the full detail, and `l` there opens the locate meter. For cameras that are wired or only record to a card, press `h` on the first screen and follow the search by hand.
 3. Open `cellwatch` and press `s`. With the region set to `us`, an empty list is the expected result and any GSM cell is flagged.
-4. For a car, leave the Zero inside, open `trackers`, press `space` and drive for fifteen minutes through more than one area. Press `enter` for the list. Your own phone and car electronics will be there; press `m` on each. A device marked FOLLOWING that is not yours deserves a physical search.
+4. For a car, leave the Zero inside, open `trackers`, press `space` and drive for fifteen minutes through more than one area. Press `enter` for the list. Your own phone and car electronics will be there; press `m` on each. A device marked FOLLOWING that is not yours deserves a physical search: open it and press `l` for a signal meter that rises on approach.
 5. Finish with the inspection above, using a torch on every surface the radio tools could not judge.
 
 A clean result from all four apps means only that nothing transmitted in a way they recognise while they listened.

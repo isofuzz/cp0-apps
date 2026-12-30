@@ -35,7 +35,7 @@ Picking a suspect opens a locator. The app streams raw samples around that frequ
 
 ## What a sweep proves
 
-The dongle cannot hear 2.4 or 5.8 GHz, where most Wi-Fi cameras and many video bugs live (the `findcam` app covers those). Wired microphones, recorders that store audio for later and bugs that are switched off send nothing to find. A device that transmits in short bursts may fall between sweeps, which is why a second sweep helps: a real bug is there both times, while weather sensors and key fobs come and go. A phone in the room shows up on its own uplink, so it belongs in another room or in airplane mode during a sweep.
+The dongle cannot hear 2.4 or 5.8 GHz, where most Wi-Fi cameras and many video bugs live (the `findcam` app covers those). Wired microphones, recorders that store audio for later and bugs that are switched off send nothing to find. A device that transmits in short bursts may fall between sweeps, which is why a second sweep helps, and why the watch mode (`w`) keeps sweeping and counts how many passes heard each suspect: a real bug is there both times, while weather sensors and key fobs come and go. A phone in the room shows up on its own uplink, so it belongs in another room or in airplane mode during a sweep.
 
 A CLEAR result therefore means only that nothing in the covered bands was louder in the room than outside, at the moment of the sweep. Professional sweeps add a slow physical search, thermal imaging for warm electronics, inspection of wiring and the network, and a non-linear junction detector, which finds semiconductors whether or not they are powered. A SUSPECT is a lead, not proof: most turn out to be a neighbour's device or a reflection.
 

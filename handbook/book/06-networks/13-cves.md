@@ -1,7 +1,7 @@
 ---
 title: CVEs and exploits
 sub: How a version number becomes a known, named weakness
-apps: kali (exploits); searchsploit in a terminal
+apps: lookup (exploits); searchsploit in a terminal
 see: web, tls, scanning, passwords-hashes
 facts:
   CVE: a numbered public vulnerability
@@ -45,11 +45,11 @@ Every exploit `searchsploit` finds points at a version that is out of date. That
 
 ## Try it
 
-`kali` groups the device's command-line tools and explains each; its **exploits** category holds `searchsploit`, which reads the local Exploit-DB and contacts nothing.
+The **exploits** row of `lookup` runs `searchsploit`, which reads the local Exploit-DB and contacts nothing.
 
-1. Open `kali`, move to the **exploits** category, and open `searchsploit`. Press `?` first: it shows what the tool does and the exact command it will run.
-2. Run it against a version string, such as `vsftpd 2.3.4`. The results table names each matching exploit and its path inside the archive.
-3. Search by CVE number instead:
+1. Open `lookup`, choose **exploits**, and type a product and version, such as `vsftpd 2.3.4`. The results list each matching exploit, newest first.
+2. Press `enter` on a result for its date, type, CVE numbers and path inside the archive, and `v` for the raw output.
+3. Search by CVE number instead. The same box takes one, and so does a terminal:
 ```
 $ searchsploit --cve 2021-41773
  Apache 2.4.49 Path Traversal

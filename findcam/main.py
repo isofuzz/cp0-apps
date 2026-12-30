@@ -16,6 +16,7 @@ by distance when there is a GPS fix.
             o marks a device as mine (CLEAR, sorted last), u unmarks
   locate    l: big signal meter, warmer/colder, beep pitch rises as you near
   known     k: known ALPR cameras near you (offline list + GPS), d updates it
+  hand      h: a guided search by hand, for wired and SD-card cameras
   ? help    the threat and the limits in plain words
   v         raw tool output
 
@@ -67,7 +68,9 @@ ABOUT = (
     "the signal get warmer. Wave at or cover the suspected spot: a "
     "motion-triggered camera's upload jumps. Your own cameras: open one and "
     "mark it mine; it turns CLEAR and moves to the bottom.\n\n"
-    "Limits: it can't see cameras that only record to an SD card, wired cameras "
+    "Search by hand: press h for the places to check and how, one at a time. It's "
+    "the only way to find a camera that is wired or records to a card.\n\n"
+    "Limits: the radios can't see cameras that only record to an SD card, wired cameras "
     "on a network you're not on, or 5 GHz-only cameras without a dual-band USB "
     "adapter. Flock "
     "cameras upload over LTE and sleep between probe bursts, so drive or walk "
@@ -79,13 +82,17 @@ ABOUT = (
 )
 
 TIP = "wave at spots: a motion cam's upload jumps"
-HONEST = "can't see wired or SD-only cameras"
+HONEST = "radios miss wired and SD-card cameras: h"
 
 KEYS = {
     "idle": [("space", "start watching"), ("n", "watch + scan the lan"),
+             ("h", "search by hand (wired, SD-card)"),
              ("k", "known alprs near you")],
+    "hand": [("enter", "tick it and go on"), ("up/down", "other places"),
+             ("esc", "back (ticks are kept)")],
     "watch": [("enter", "open device detail"), ("a", "toggle show all devices"),
-              ("n", "scan the lan"), ("k", "known alprs near you"),
+              ("n", "scan the lan"), ("h", "search by hand (wired, SD-card)"),
+              ("k", "known alprs near you"),
               ("m", "mute/unmute alerts"), ("up/down", "select device")],
     "detail": [("l", "locate (signal meter)"), ("o/u", "mark/unmark as mine"),
                ("v", "raw tool output")],
@@ -147,9 +154,34 @@ def draw_idle(app, src):
         cw = sum(app.text_width(l, 11) + 15 for l, _ in items) - 5
         w.chips(app, items, x=(W - cw) // 2, y=90)
     app.text(0, 110, HONEST, size=11, color=cp0.DIM, align="center", width=W)
-    app.text(0, 128, "space watch · n +lan · k known ALPRs", size=13, bold=True,
+    app.text(0, 128, "space watch · h search by hand", size=13, bold=True,
              align="center", width=W)
-    app.hint("space watch · n +lan · k alpr · ? help · esc")
+    app.hint("n watch +lan · k known alprs · ? help · esc")
+    app.show()
+
+
+def draw_hand(app, i, done):
+    """One place at a time: where, how, and which ones are ticked."""
+    name, where, how = S.HAND_STEPS[i]
+    n = len(S.HAND_STEPS)
+    app.clear()
+    app.title("search by hand", right="%d of %d done" % (len(done), n))
+    gap = 4
+    bw = (W - 16 - gap * (n - 1)) / n
+    for j in range(n):                             # one segment per place
+        x = 8 + j * (bw + gap)
+        app.rect(x, 28, bw, 4, fill=cp0.WHITE if j in done else cp0.DIM)
+        if j == i:
+            app.rect(x, 34, bw, 1, fill=cp0.WHITE)
+    app.text(8, 39, name, size=17, bold=True)
+    if i in done:
+        app.text(8, 42, "done", size=12, color=cp0.MID, align="right", width=W - 16)
+    app.text(8, 60, where, size=12, color=cp0.MID)
+    y = 78
+    for ln in app.wrap(how, W - 16, 13)[:5]:
+        app.text(8, y, ln, size=13)
+        y += 15
+    app.hint("enter %s · up/dn places · esc" % ("untick" if i in done else "done"))
     app.show()
 
 
@@ -409,6 +441,7 @@ def main():
     note = ""
     gps, db_job, db, fetch_job, near_sel, near_back = None, None, None, None, 0, "idle"
     fetch_bytes = [0]
+    hand_i, hand_done, hand_back = 0, set(), "idle"
     try:
         while app.running:
             app.esc_quits = (screen == "idle")
@@ -417,6 +450,22 @@ def main():
             for k in app.keys(0.1):
                 if k.name in ("?", "help"):
                     app.message(ABOUT, title="findcam  about", keys=KEYS.get(screen))
+                elif k.name == "h" and screen in ("idle", "watch"):
+                    hand_back, screen = screen, "hand"
+                elif screen == "hand":
+                    n = len(S.HAND_STEPS)
+                    if k.name in ("up", "left"):
+                        hand_i = (hand_i - 1) % n
+                    elif k.name in ("down", "right"):
+                        hand_i = (hand_i + 1) % n
+                    elif k.name in ("enter", "space"):
+                        if hand_i in hand_done:
+                            hand_done.discard(hand_i)
+                        else:
+                            hand_done.add(hand_i)
+                            hand_i = min(n - 1, hand_i + 1)
+                    elif k.name == "esc":
+                        screen = hand_back
                 elif k.name == "k" and screen in ("idle", "watch"):
                     near_back, screen, near_sel = screen, "near", 0
                     if gps is None:
@@ -523,12 +572,18 @@ def main():
                 shown = draw_near(app, db, fix, near_sel, gps.source if gps else "none", busy)
                 near_sel = min(near_sel, max(0, len(shown) - 1))
                 continue
+            if screen == "hand" and not sess:
+                draw_hand(app, hand_i, hand_done)
+                continue
             st = sess.status()
             now = time.time()
             alerts = {d["mac"] for d in st["devices"] if d["level"] == "ALERT"}
             if alerts - alerted and not muted:
                 cp0.tone(freq=1040, ms=160, volume=0.4)
             alerted |= alerts
+            if screen == "hand":                    # the watch keeps going behind it
+                draw_hand(app, hand_i, hand_done)
+                continue
             if screen == "watch":
                 order = draw_watch(app, st, sel, show_all, muted)
                 continue

@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 # cp0-tunnel: headless JSON CLI for the tunnel app (the cp0 CLI convention).
-# Installs as a symlink: ln -sf ~/apps/implant/cp0-tunnel ~/.local/bin/cp0-implant
-exec python3 "$HOME/apps/implant/cli.py" "$@"
+# Installs as a symlink: ln -sf ~/apps/tunnel/cp0-tunnel ~/.local/bin/cp0-tunnel
+exec python3 "$HOME/apps/tunnel/cli.py" "$@"

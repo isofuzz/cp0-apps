@@ -36,12 +36,24 @@ files carry per-app options. Raw tools: `raw-tools.md` here.
   (arp-scan + nbtscan + short nmap of router & newcomers, ~15 s). `--all` = every host.
 - This device's IP/gateway/DNS/ports: `cp0-tool lookup myinfo`.
 - Resolve / whois / trace / public exposure: `cp0-tool lookup dns|whois|trace|shodan <x>`.
+  Subdomains of a PUBLIC domain: `cp0-tool lookup subs <domain>` (subfinder, ~20 s; refuses
+  local names, so nothing private leaves the device).
 - Devices + open ports on my LAN: `cp0-tool lanscan scan`. One host deep:
-  `sudo nmap -sS -Pn -T4 --top-ports 200 --host-timeout 40s <ip>`.
+  `sudo nmap -sS -Pn -T4 --top-ports 200 --host-timeout 40s <ip>`, or without
+  sudo `cp0-tool lanscan ports <ip>` (naabu: top 100 ~5 s; `--top full` needs
+  `--timeout 360`).
 - Live traffic / top talkers: `cp0-tool traffic sniff [--secs N]`.
 - Test my own web server: `cp0-tool webscan scan <host|url>`.
+- Deeper on one site that is theirs (each contacts it: a yes first, then `--yes`):
+  `cp0-tool webscan probe <url>` (httpx: title, server, tech, CDN, ~20 s), `known <url>`
+  (nuclei known issues: `--set quick` ~40 s, `full` ~4 min with `--timeout 420`,
+  `all` is a long job), `crawl <url>` (katana: its links, ~10 s), `xss <url?p=1>`
+  (dalfox: reflected XSS, ~5 s). Start with probe, then known; xss needs a URL with a
+  parameter, which crawl finds. Unlinked pages: `hidden <url>`
+  (gobuster, ~4 min, `--timeout 900`). On screen: webscan, lanscan (`p`), lookup.
+- Published exploits for software I run: `cp0-tool lookup exploits <product version|CVE>` (offline, ~6 s).
 - MITM my own LAN (bettercap, discovery only from CLI): `cp0-tool mitm scan`.
-- Catch hashes / reverse shell / reach-back (active, own gear): `cp0-tool hashcatch|shell|implant state`
+- Catch hashes / reverse shell / reach-back (active, own gear): `cp0-tool hashcatch|revshell|tunnel state`
   (on the home screen: catch, revshell, tunnel).
 
 ## Radio / RF  (check `cp0-tool devices radios` first; each needs its dongle/cap)
@@ -76,15 +88,21 @@ When they want to UNDERSTAND, not run: give a line or two, then offer to run it.
 ## DEFENCE / counter-surveillance  (all passive; the device listens, never transmits)
 - Am I being tracked? (Bluetooth tracker following me): `cp0-tool trackers sweep`
   (quick `--rounds 4` ~15 s; a real verdict needs walking around:
-  `cp0-tool --timeout 700 trackers sweep`). Needs you to have moved.
+  `cp0-tool --timeout 700 trackers sweep`). Needs you to have moved. To walk to one:
+  in the app, open it and press `l` (warmer/colder meter).
 - Hidden camera in this room / Flock ALPR on this street: `cp0-tool findcam scan`
-  (onboard + Alfa + BLE + LAN probe; offline US ALPR list built in).
+  (onboard + Alfa + BLE + LAN probe; offline US ALPR list built in). Wired and SD-card cameras never show up
+  there: the app's `h` is a guided search by hand.
 - Hidden transmitter / bug in this room: `cp0-tool bugsweep sweep` (SDR room sweep
   vs baseline); ultrasonic beacons: `cp0-tool bugsweep ultrasonic`.
+  Bugs that only send in bursts: `w` in the app keeps sweeping and adds the passes up.
 - Fake cell tower (IMSI catcher / Stingray): `cp0-tool cellwatch scan` (needs SDR).
 - Bluetooth card skimmer at a pump/ATM/terminal: `cp0-tool skimmer scan` (~30 s).
 - Is this device leaking / harden my opsec: `cp0-tool opsec audit --brief`
-  (explain each LEAK + its fix from `leak_why`; the user applies fixes in the opsec app).
+  (explain each LEAK and CHECK + its fix from `leak_why`; the user applies fixes in the
+  opsec app). CHECK on boot files: ask whether they updated the Zero; never vouch for it.
+- Radio silence ("turn everything off", "go dark"): `s` in the opsec app. Never do it
+  yourself: it cuts Wi-Fi, the mesh and you.
 - Rogue AP pretending to be mine: `cp0-tool clonewatch check`. Wi-Fi Pineapple fishing:
   `cp0-tool pinewatch check`. BLE spam flood: `cp0-tool floodwatch check`. Drones near me:
   `cp0-tool droneid list`. A plugged-in USB device's real identity: `cp0-tool usbcheck` (shown as usbwatch).

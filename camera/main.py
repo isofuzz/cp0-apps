@@ -13,7 +13,8 @@ saved to ~/Pictures as cam-YYYYMMDD-HHMMSS.jpg.
   k      lock what auto chose (shutter, iso, white balance)
   a      everything back to auto         m mute the shutter and beeps
   g      rule-of-thirds grid   t self-timer (off / 3s / 5s / 10s)
-  h      histogram             ? help   esc quit
+  h      histogram             r auto-rotate photos upright
+  ?      help                  esc quit
 
 Controls (e): a small strip over the bottom of the frame. left/right picks a
 control, up/down changes it, del puts that one back to auto, tab cycles three
@@ -27,6 +28,13 @@ corner says what. Settings, the look and its options, and the grid persist in
 Shutter leaves auto at the stop nearest what auto picked. Past 1/8 s the
 viewfinder keeps running at 1/8 s with the gain raised to match, and the still
 gets the real shutter (up to the sensor's 5.9 s), with an "exposing" bar.
+
+The IMU gives the camera a sense of up. Hold it in a portrait grip, or upside
+down, and the photo still comes out the right way round: the saved still is
+rotated to match how you held it (the viewfinder itself never turns). A small
+arrow on the edge facing the ground appears whenever the device is off level, so
+you can see which way is up at a glance. r turns auto-rotate off (then every shot
+saves as plain landscape). Videos are not rotated.
 
 A tap on space takes a photo. v starts and stops a video, and holding space
 down records one too (let go to stop). Either way the clip keeps the look you
@@ -59,6 +67,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import cp0
 import cp0cam
 import camera as C
+import orient
 
 W, H = cp0.W, cp0.H
 
@@ -138,6 +147,35 @@ def _note(app, cam):
     tw = app.text_width(t, 11)
     app.rect(W - tw - 8, 0, tw + 8, 15, fill=cp0.BLACK)
     app.text(W - tw - 4, 1, t, size=11, color=cp0.WHITE)
+
+
+MARK_H = 7                                      # down-marker depth from the edge
+MARK_HALF = 7                                   # ... and half its base width
+
+
+def _down_marker(app, orientation):
+    """A small arrow on the screen edge that faces the ground, so you can see
+    which way is up (the top of the saved photo) at a glance. Only shown once the
+    device is turned off native landscape, so normal shooting stays uncluttered;
+    at 180 it sits at the top, confirming an upside-down hold."""
+    edge = orient.down_edge(orientation)
+    h, half = MARK_H, MARK_HALF
+    if edge in ("bottom", "top"):               # vertical arrow, centred on x
+        cx = W // 2
+        app.rect(cx - half - 1, (H - h - 1) if edge == "bottom" else 0,
+                 2 * half + 3, h + 1, fill=cp0.BLACK)
+        for i in range(h):
+            hi = int(round(half * i / float(h - 1)))     # tip at the edge, base inward
+            y = (H - 1 - i) if edge == "bottom" else i
+            app.line(cx - hi, y, cx + hi, y, cp0.WHITE)
+    else:                                       # horizontal arrow, centred on y
+        cy = H // 2
+        app.rect((W - h - 1) if edge == "right" else 0, cy - half - 1,
+                 h + 1, 2 * half + 3, fill=cp0.BLACK)
+        for i in range(h):
+            hi = int(round(half * i / float(h - 1)))
+            x = (W - 1 - i) if edge == "right" else i
+            app.line(x, cy - hi, x, cy + hi, cp0.WHITE)
 
 
 def _histogram(app, img):
@@ -279,6 +317,8 @@ def draw(app, cam, ui):
         _grid(app)
     if ui["hist"]:
         _histogram(app, cam._last)
+    if cam.autorotate and cam.orientation:      # device turned: show where down is
+        _down_marker(app, cam.orientation)
     if ui["rec"] is not None:                   # recording: own, uncluttered overlay
         cp0cam.rec_overlay(app, ui["rec"], "let go to stop")
         return
@@ -324,6 +364,11 @@ def about(app, cam):
         "you see, has no sound, and stops when you let go (or after two minutes). "
         "m mutes the shutter and the beeps; the device volume and Fn mute apply "
         "anyway.\n\n"
+        "The camera knows which way is up from the built-in motion sensor, so a "
+        "photo held in a portrait grip or upside down still saves the right way "
+        "round. A little arrow marks the edge facing the ground whenever you tilt "
+        "off level. r turns this off (every shot then saves as plain landscape); "
+        "videos are never rotated.\n\n"
         + looks + "\n\n"
         "Photos are saved to ~/Pictures as cam-<date>-<time>.jpg, videos as "
         "vid-<date>-<time>.mp4.",
@@ -333,7 +378,7 @@ def about(app, cam):
               ("e", "controls: exposure, colour, look"), ("k", "lock what auto chose"),
               ("a", "everything back to auto"), ("m", "mute the shutter and beeps"),
               ("g", "grid on or off"), ("t", "self-timer: off / 3 / 5 / 10s"),
-              ("h", "histogram"),
+              ("h", "histogram"), ("r", "auto-rotate photos upright"),
               ("left/right", "controls: pick one"), ("up/down", "controls: change it"),
               ("del", "controls: back to auto / default"), ("tab", "controls: main / more / look page")])
 
@@ -347,6 +392,7 @@ def main():
     cam = C.Camera(preview_size=(W, H), look=cfg["look"], settings=cfg["settings"])
     cam.strange = cfg["strange"]
     cam.look_opts = cfg["look_opts"]
+    cam.autorotate = cfg["autorotate"]
     cam.start()
     ui = {"grid": cfg["grid"], "timer": 0, "shots": 0, "flash": None, "hist": False,
           "panel": None, "sel": {"main": 0, "more": 0, "look": 0}, "countdown": None, "chrome": True,
@@ -361,7 +407,8 @@ def main():
 
     def save():
         cfg.update(settings=cam.settings, look=cam.look, strange=cam.strange,
-                   look_opts=cam.look_opts, grid=ui["grid"], sound=ui["sound"])
+                   look_opts=cam.look_opts, grid=ui["grid"], sound=ui["sound"],
+                   autorotate=cam.autorotate)
         try:
             C.save_config(cfg)
         except OSError:
@@ -488,6 +535,10 @@ def main():
                 ui["timer"] = (ui["timer"] + 1) % len(TIMERS)
             elif n == "h":
                 ui["hist"] = not ui["hist"]
+            elif n == "r":
+                cam.autorotate = not cam.autorotate
+                save()
+                flash("auto-rotate on" if cam.autorotate else "auto-rotate off")
             elif n == "m":
                 ui["sound"] = not ui["sound"]
                 save()

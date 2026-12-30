@@ -1878,12 +1878,75 @@ def _mark_upload(run_id, ok, msg):
     _atomic_write(os.path.join(data_dir(), ".uploads.json"), json.dumps(u, indent=1))
 
 
-def wigle_upload(run_id):
+def home_radius():
+    """How far around home (and a run's start and end) an upload leaves out, in m."""
+    try:
+        return max(100.0, min(5000.0, float(setting("HOME_M", "400"))))
+    except ValueError:
+        return 400.0
+
+
+def _zone(lat, lon, radius):
+    """The circle that hides a place, as (lat, lon) of its centre. A hole in the
+    map centred on your house points straight at it, so the centre is moved a
+    random way once and then remembered: a new random hole on every upload would
+    average out to the house again. Kept next to the runs, never uploaded."""
+    path = os.path.join(data_dir(), ".home-zones.json")
+    try:
+        with open(path) as f:
+            zones = [z for z in json.load(f) if len(z) == 4]
+    except (OSError, ValueError, TypeError):
+        zones = []
+    z = next((z for z in zones if haversine(lat, lon, z[0], z[1]) <= 0.3 * radius), None)
+    if z is None:
+        rng = random.SystemRandom()
+        z = [lat, lon, rng.uniform(0, 2 * math.pi), rng.uniform(0.15, 0.4)]
+        _atomic_write(path, json.dumps(zones + [z]))
+        os.chmod(path, 0o600)
+    off = z[3] * radius / 111320.0
+    return (z[0] + off * math.cos(z[2]),
+            z[1] + off * math.sin(z[2]) / max(0.05, math.cos(math.radians(z[0]))))
+
+
+def home_split(run_id):
+    """A run's CSV without the area around home, its first and its last point:
+    {"lines" (header kept), "kept", "hidden", "home" (is LOCATION set)}. A
+    network heard anywhere inside goes completely, and so does a row with no
+    position: neither may hint at where the hole is."""
+    with open(os.path.join(data_dir(), run_id + ".csv"), errors="replace") as f:
+        lines = f.read().splitlines()
+    rows = []
+    for ln in lines[2:]:
+        c = _csv_split(ln)
+        try:
+            pos = (float(c[6]), float(c[7]))
+        except (IndexError, ValueError):
+            pos = None
+        rows.append((c[0].lower(), pos if pos and pos != (0.0, 0.0) else None, ln))
+    home = cp0.location() if cp0 is not None else None
+    pts = [p for _, p, _ in rows if p]
+    places = ([(home["lat"], home["lon"])] if home else []) + pts[:1] + pts[-1:]
+    r = home_radius()
+    zones = [_zone(la, lo, r) for la, lo in places]
+    inside = {m for m, p, _ in rows if p and any(haversine(p[0], p[1], *z) <= r for z in zones)}
+    keep = [ln for m, p, ln in rows if p and m not in inside]
+    return {"lines": lines[:2] + keep, "kept": len(keep), "hidden": len(rows) - len(keep),
+            "home": home is not None}
+
+
+def wigle_upload(run_id, hide_home=True):
     """Upload a finished run's CSV to WiGLE. Only ever called on a keypress.
+    hide_home leaves out the area around home, the start and the end.
     Returns (ok, message)."""
     path = os.path.join(data_dir(), run_id + ".csv")
     if not os.path.exists(path):
         return False, "no file for that run"
+    try:
+        split = home_split(run_id) if hide_home else None
+    except OSError as e:                  # never fall back to sending everything
+        return False, "couldn't work out the home area: %s" % (e.strerror or e)
+    if split and not split["kept"]:
+        return False, "nothing left to upload: the whole run is near home"
     if FAKE:
         _mark_upload(run_id, True, "demo")
         return True, "uploaded (demo, nothing sent)"
@@ -1893,8 +1956,11 @@ def wigle_upload(run_id):
     try:
         import requests
         auth = "Basic " + base64.b64encode(sec.encode()).decode()
-        with open(path, errors="replace") as f:    # runs from before the _nomap rule too
-            lines = f.read().splitlines()
+        if split:
+            lines = split["lines"]
+        else:
+            with open(path, errors="replace") as f:
+                lines = f.read().splitlines()      # nomap again: runs from before that rule
         body = "\n".join(lines[:2] + [ln for ln in lines[2:]
                                       if not nomap((_csv_split(ln) + ["", ""])[1])]) + "\n"
         r = requests.post(WIGLE_URL, headers={"Authorization": auth},

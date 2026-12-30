@@ -23,7 +23,9 @@ computer, cp0-preview, the selftest) returns a short sample so every screen
 renders without running anything. Only use these on your own or authorized
 systems.
 """
+import importlib.util
 import os
+import re
 import shutil
 import subprocess
 
@@ -49,6 +51,8 @@ ETHICS = "Use this only on systems and networks you own or are allowed to test."
 # gh0st runs a single command inside the Kali root filesystem as:
 #   gh0st kali -- <tool> <args...>
 KALI_PREFIX = ["gh0st", "kali", "--"]
+_ANSI = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")       # colour codes
+USER_BIN = os.path.expanduser("~/.local/bin")
 
 
 # --------------------------------------------------------------- catalogue
@@ -77,6 +81,20 @@ _CATALOG = [
                            "80/tcp  open  http    nginx 1.26\n"
                            "443/tcp open  https   nginx 1.26\n"
                            "MAC Address: A4:2B:B0:11:22:33 (Netgear)\n"),
+            },
+            {
+                "id": "naabu", "name": "naabu",
+                "blurb": "a fast list of a host's open ports",
+                "explain": (
+                    "naabu checks which ports answer on one host, far faster "
+                    "than nmap because it only tries the most common ones (the "
+                    "top 100 here). You give it an address or a name. Like "
+                    "nmap, it contacts the host directly, so only use it on "
+                    "your own devices or hosts you are allowed to test."),
+                "arg": {"prompt": "host or ip", "prefill": "192.168.1.1"},
+                "cmd": ["naabu", "-host", "{arg}", "-tp", "100", "-no-stdin", "-Pn",
+                        "-silent"],
+                "sample": "192.168.1.1:22\n192.168.1.1:80\n192.168.1.1:443\n",
             },
             {
                 "id": "arp-scan", "name": "arp-scan",
@@ -126,6 +144,23 @@ _CATALOG = [
                            "example.com.  300   IN TXT   \"v=spf1 -all\"\n"),
             },
             {
+                "id": "subfinder", "name": "subfinder",
+                "blurb": "list a domain's subdomains from public sources",
+                "explain": (
+                    "subfinder gathers the subdomains of a domain (hosts such "
+                    "as mail. or dev. under it) from public sources: "
+                    "certificate logs, DNS records and search engines. It asks "
+                    "those sources, not the domain's own servers, so it sends "
+                    "nothing to the target. It takes a public domain only: local "
+                    "names stay on this device. Look up domains you own or are "
+                    "allowed to assess."),
+                "arg": {"prompt": "public domain", "prefill": "example.com"},
+                "public_only": True,
+                "cmd": ["subfinder", "-d", "{arg}", "-silent", "-nc",
+                        "-timeout", "15", "-max-time", "1"],
+                "sample": ("dev.example.com\nmail.example.com\nwww.example.com\n"),
+            },
+            {
                 "id": "fping", "name": "fping",
                 "blurb": "which addresses in a range are alive",
                 "explain": (
@@ -156,6 +191,20 @@ _CATALOG = [
                            "HSTS[max-age=63072000]\n"),
             },
             {
+                "id": "httpx", "name": "httpx",
+                "blurb": "probe a URL: status code, title, server",
+                "explain": (
+                    "httpx asks a web address for its page and reports the "
+                    "status code, the title and the server software. It is a "
+                    "quick way to see whether a site is up and what it runs "
+                    "before looking closer. It contacts the host you name, so "
+                    "only use it on a site you own or are allowed to test."),
+                "arg": {"prompt": "url", "prefill": "https://example.com"},
+                "cmd": ["httpx", "-u", "{arg}", "-sc", "-title", "-server", "-nc", "-silent",
+                        "-t", "5", "-rl", "10"],
+                "sample": "https://example.com [200] [Example Domain] [nginx]\n",
+            },
+            {
                 "id": "sslscan", "name": "sslscan",
                 "blurb": "check a site's TLS and certificate",
                 "explain": (
@@ -182,6 +231,57 @@ _CATALOG = [
                            "+ /: Server leaks inodes via ETags.\n"
                            "+ The X-Content-Type-Options header is not set.\n"
                            "+ No CGI Directories found.\n"),
+            },
+            {
+                "id": "nuclei", "name": "nuclei",
+                "blurb": "check a site for known issues with templates (reference)",
+                "explain": (
+                    "nuclei tests a web site against thousands of "
+                    "community-written checks for known vulnerabilities, "
+                    "misconfigurations and exposed panels. A full run sends many "
+                    "requests and needs more time and memory than the launcher "
+                    "gives one tool, so this entry shows the command instead of "
+                    "running it: open the webscan app and pick known issues for a "
+                    "small, device-sized set of the templates. For the whole "
+                    "set, open the kali shell and run nuclei by hand. Only ever "
+                    "point it at a site you own or are authorized to test."),
+                "arg": None,
+                "cmd": ["cp0-tool", "webscan", "known", "<url>", "--yes"],
+                "sample": "",
+                "ref": True,
+            },
+            {
+                "id": "katana", "name": "katana",
+                "blurb": "list the pages and links of a web site",
+                "explain": (
+                    "katana follows the links on a web site two levels deep "
+                    "and lists every page, link and form it finds, which maps "
+                    "the layout of a site. It requests pages as a browser does, "
+                    "a few per second. It contacts the host you name, so only "
+                    "use it on a site you own or are allowed to test."),
+                "arg": {"prompt": "url", "prefill": "https://example.com"},
+                "cmd": ["katana", "-u", "{arg}", "-d", "2", "-c", "3", "-rl", "10",
+                        "-silent", "-nc"],
+                "sample": ("https://example.com/\nhttps://example.com/contact/\n"
+                           "https://example.com/docs/\nhttps://example.com/login/\n"),
+            },
+            {
+                "id": "dalfox", "name": "dalfox",
+                "blurb": "check a URL's parameters for XSS",
+                "explain": (
+                    "dalfox tests the parameters of a URL for reflected "
+                    "cross-site scripting: it sends harmless marker values and "
+                    "checks whether the page echoes them back where script could "
+                    "run. This command stops after a minute and skips guessing "
+                    "more parameters. It contacts the site you name, so only "
+                    "ever test a site you own or are authorized to assess."),
+                "arg": {"prompt": "url with a parameter", "prefill": "https://example.com/?q=test"},
+                "cmd": ["dalfox", "scan", "--no-color", "-S", "-f", "plain", "--workers", "5",
+                        "-r", "20", "--scan-timeout", "60", "--skip-mining", "{arg}"],
+                "sample": ("[*] Target: https://example.com/?q=test\n"
+                           "[*] Parameter q: reflected in the page\n"
+                           "[*] 42 payloads tested, none worked\n"
+                           "[*] Scan finished in 3.1 s\n"),
             },
             {
                 "id": "gobuster", "name": "gobuster",
@@ -361,8 +461,37 @@ def build_argv(tool, arg=None):
 def present(tool):
     """Is the tool's binary reachable directly on PATH? (It may still run via
     gh0st kali even when this is False.)"""
-    exe = tool["cmd"][0]
-    return shutil.which(exe) is not None
+    return _exe(tool["cmd"][0]) is not None
+
+
+def _exe(name):
+    """Full path of a tool on PATH or in ~/.local/bin (the launcher's PATH
+    leaves that folder out), else None."""
+    p = os.path.join(USER_BIN, name)
+    return shutil.which(name) or (p if os.access(p, os.X_OK) else None)
+
+
+def host_argv(argv):
+    """How to run argv here. System tools go through sudo -n, so the ones that
+    need root (nmap SYN/OS, arp-scan) work. User-installed ones run as the user:
+    they need no root, and sudo's own PATH would not find them. A tool that is
+    not on the host runs in the Kali container."""
+    path = _exe(argv[0])
+    if path is None:
+        return KALI_PREFIX + argv
+    if path.startswith(USER_BIN + os.sep):
+        return [path] + argv[1:]
+    return ["sudo", "-n"] + argv
+
+
+def _public_domain(name):
+    """lookup's check that a name is a public domain: local names never leave."""
+    here = os.path.dirname(os.path.abspath(__file__))
+    spec = importlib.util.spec_from_file_location(
+        "lookup_backend", os.path.join(here, "..", "lookup", "lookup.py"))
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod.public_domain(name)
 
 
 def example_command(tool, arg=None):
@@ -380,15 +509,17 @@ def run_tool(tool, arg=None, timeout=90):
         return tool.get("sample") or "(sample output, not run)"
     argv = build_argv(tool, arg)
     exe = argv[0]
-    # This app is unsandboxed; run host tools through passwordless sudo -n so
-    # the ones that need root (nmap SYN/OS, arp-scan, aireplay) actually work.
-    # Fall back to the Kali container only when the tool isn't on the host.
-    full = (["sudo", "-n"] + argv) if shutil.which(exe) else (KALI_PREFIX + argv)
+    if tool.get("public_only"):
+        try:
+            _public_domain(arg)
+        except (ValueError, OSError) as e:
+            return "not run: %s" % e
+    full = host_argv(argv)
     try:
-        p = subprocess.run(full, capture_output=True, text=True,
+        p = subprocess.run(full, stdin=subprocess.DEVNULL, capture_output=True, text=True,
                            timeout=timeout)
         out = (p.stdout or "") + (p.stderr or "")
-        return out.strip() or "(no output)"
+        return _ANSI.sub("", out).strip() or "(no output)"
     except subprocess.TimeoutExpired:
         return "stopped after %d seconds (still running would need the shell)" % timeout
     except FileNotFoundError:

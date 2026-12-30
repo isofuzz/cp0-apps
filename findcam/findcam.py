@@ -2361,6 +2361,37 @@ def one_pass(seconds=75, lan=True, src=None):
         s.stop()
 
 
+
+# ---------------------------------------------------------------- hand search
+# For the cameras no radio can see. (short name, where to look, what to do)
+HAND_STEPS = [
+    ("lights off", "the whole room, dark",
+     "Shine a phone torch along walls and shelves, held beside your eye. "
+     "A lens gives back a small, steady, bluish or reddish glint."),
+    ("infrared", "the whole room, dark",
+     "Look around through a phone's front camera. Night-vision LEDs you can't see "
+     "show up there as faint white or purple dots."),
+    ("facing the bed", "anything that points at it",
+     "Clock, charger, speaker, TV box, picture frame, air freshener. Look for a "
+     "pinhole, or a dark shiny dot that has no reason to be there."),
+    ("up high", "smoke alarm, vents, lamps",
+     "A hole on the side of a smoke alarm, or two alarms close together, is worth a "
+     "look. Don't take down or cover a real alarm."),
+    ("plugs and wires", "outlets, usb chargers, strips",
+     "Unplug any charger that isn't yours. Follow each cable: one that runs into a "
+     "wall, or to a thing that needs no power, feeds something."),
+    ("bathroom", "mirror, vent, hooks, shelf",
+     "Shine the torch flat against the mirror: a normal one shows only you, a see-through "
+     "one shows a space behind it. Check hooks and shampoo bottles."),
+    ("in the open", "books, plants, toys, tissue box",
+     "Pick things up. A camera with a battery and a card is heavier than it should be, "
+     "and may be warm or have a card slot or reset hole."),
+    ("if you find one", "leave it in place",
+     "Photograph it and where it points, cover it and leave the room. Call the "
+     "police, tell the platform. Its card is the evidence: don't pull it."),
+]
+
+
 if __name__ == "__main__":
     st = one_pass()
     print(st["level"])

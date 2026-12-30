@@ -1,22 +1,24 @@
 #!/usr/bin/env python3
 """lookup: this device's network details, and DNS, whois, trace and Shodan lookups.
 
-  menu    pick a lookup: my info, dns, whois, trace or shodan
+  menu    pick a lookup: my info, dns, whois, trace, subs,
+          exploits or shodan
   my info this device's IP, gateway, DNS servers and listening ports
   pick    shodan only: arrow through your public IP + recent targets instead of
           typing one, or choose "type an address" for the keyboard
-  target  for dns, whois, trace and shodan: the name or host to look up
-  result  the answer, scrollable; v shows the raw tool output. On shodan,
-          up/down moves a cursor and enter explains a port or CVE.
+  target  for all but my info: the name or host to look up
+  result  the answer, scrollable; v shows the raw tool output. On shodan and
+          exploits, up/down moves a cursor and enter explains a row.
   ? help  what the lookup does and what the result means
 
 dns, whois and trace contact only the name you enter; my info is local.
-shodan contacts only Shodan, never the target.
+shodan contacts only Shodan, never the target. subs asks public sources, never
+the domain, and refuses local names. exploits reads a local database.
 Without the tools (on a desktop, in preview) sample results are shown.
 
 Preview:
     tools/cp0-preview apps/lookup \
-        "down down down down enter wait:1 enter wait:2 enter esc esc esc"
+        "down down down down down down enter wait:1 enter wait:2 enter esc esc esc"
 """
 import textwrap
 import os
@@ -37,9 +39,13 @@ ABOUT = (
     "dns: turn a name into its IP addresses.\n"
     "whois: a domain's registration (registrar, created, expires).\n"
     "trace: the hops a packet takes to a host.\n"
+    "subs: a public domain's subdomains, from certificate logs and other "
+    "public sources. Takes about 20 seconds.\n"
+    "exploits: published exploits for a product, version or CVE, from a copy "
+    "of Exploit-DB on this device. Nothing is sent.\n"
     "shodan: what Shodan's public scan data lists as exposed on an IP or "
     "host (ports, CVEs, hostnames). It asks Shodan, not the target.\n\n"
-    "For dns, whois, trace and shodan, you type the target. To type commands "
+    "For all but my info, you type the target. To type commands "
     "yourself, use the Kali terminal (gh0st kali).\n\n"
     "Without the tools, sample results are shown. Only look up hosts you own "
     "or are authorized to assess."
@@ -53,7 +59,17 @@ def default_target(action):
     # Prefilling a real address would make enter look up someone else's host.
     if action == "shodan":
         return SAMPLE_IP if L.FAKE else ""
+    if action == "exploits":
+        return ""
     return DEFAULT_TARGET
+
+
+CURSOR = ("shodan", "exploits")      # results with a row cursor: enter explains a row
+
+
+def items_of(action, data):
+    """[(line, note)] for a result in CURSOR."""
+    return L.exposure_items(data) if action == "shodan" else L.exploit_items(data)
 
 
 # ---------------------------------------------------------------- result text
@@ -62,8 +78,8 @@ def result_lines(action, data):
     if data is None:
         return ["(no result)"]
     out = []
-    if action == "shodan":
-        return [t for t, _ in L.exposure_items(data)]
+    if action in CURSOR:
+        return [t for t, _ in items_of(action, data)]
     if action == "my info":
         out.append("ip        %s" % (data.get("ip") or "--"))
         out.append("gateway   %s" % (data.get("gateway") or "--"))
@@ -95,6 +111,11 @@ def result_lines(action, data):
                 out.append("%-9s %s" % (k, data[k]))
         for ns in data.get("ns") or []:
             out.append("ns        %s" % ns)
+    elif action == "subs":
+        out.append("%s: %d found" % (data.get("domain", "?"), data.get("count", 0)))
+        if data.get("error"):
+            out.append("error  %s" % data["error"])
+        out += data.get("subdomains") or []
     elif action == "trace":
         if not data:
             out.append("no route (tool missing or no reply)")
@@ -111,6 +132,8 @@ def draw_menu(app, sel):
             ("dns", "name -> IP"),
             ("whois", "domain info"),
             ("trace", "route to host"),
+            ("subs", "a domain's subdomains"),
+            ("exploits", "published, offline"),
             ("shodan", "exposure, public data")]
     app.list(rows, sel, y=30)
     app.hint("enter run · ? help · esc quit")
@@ -153,14 +176,14 @@ def draw_result(app, action, data, scroll, busy, cur=0):
     view = lines[scroll:scroll + per]
     y = top
     for i, ln in enumerate(view):
-        if action == "shodan" and scroll + i == cur:
+        if action in CURSOR and scroll + i == cur:
             app.text(8, y, (">" + ln)[:46], size=12, color=cp0.ACCENT)
         else:
-            app.text(8, y, (" " + ln if action == "shodan" else ln)[:46], size=12)
+            app.text(8, y, (" " + ln if action in CURSOR else ln)[:46], size=12)
         y += row_h
     more = len(lines) > scroll + per
     hint = "v raw · ? · esc back"
-    if action == "shodan":
+    if action in CURSOR:
         hint = "enter note · v raw · esc back"
     if scroll or more:
         hint = ("up/dn scroll · " if (scroll or more) else "") + hint
@@ -176,8 +199,8 @@ def help_keys(action, screen):
     if screen == "target":
         return [("enter", "run the lookup"), ("del", "delete a character")]
     keys = [("v", "show the raw output"), ("up/down", "scroll")]
-    if action == "shodan":
-        keys.insert(0, ("enter", "explain the highlighted port or CVE"))
+    if action in CURSOR:
+        keys.insert(0, ("enter", "explain the highlighted row"))
     return keys
 
 
@@ -278,7 +301,13 @@ def main():
                     screen = back
                 elif n == "esc":
                     screen = back
-                elif n == "enter" and L.valid_target(target):
+                elif n == "enter" and L.valid_input(action, target):
+                    if action == "subs":        # refuse local names before anything is sent
+                        try:
+                            L.public_domain(target)
+                        except ValueError as e:
+                            app.message(str(e), title="check the domain")
+                            continue
                     scroll = cur = 0
                     data = None
                     if action == "shodan":
@@ -287,11 +316,12 @@ def main():
                     screen = L.next_screen("target", "run")
                 elif n in ("backspace", "del"):
                     target = target[:-1]
-                elif k.ch and k.ch.isprintable() and k.ch not in " \t":
+                elif k.ch and k.ch.isprintable() and (
+                        k.ch != " " or (action == "exploits" and target)):
                     if len(target) < 48:
                         target += k.ch
             elif screen == "result":
-                items = L.exposure_items(data) if action == "shodan" and data else []
+                items = items_of(action, data) if action in CURSOR and data else []
                 if n in ("esc", "del", "left"):
                     screen = L.next_screen("result", "back")
                     scroll = cur = 0
@@ -303,7 +333,7 @@ def main():
                     elif n in ("up", "f", "k"):
                         cur = max(0, cur - 1)
                     elif n == "enter" and job is None and items[cur][1]:
-                        app.message(items[cur][1], title="shodan  note")
+                        app.message(items[cur][1], title=action + "  note")
                     scroll = min(max(scroll, cur - per + 1), cur)
                 elif n in ("down", "x", "j"):
                     scroll += 1

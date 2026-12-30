@@ -188,6 +188,66 @@ def _selftest():
     ck("move: status chip text", T.CHIP[s.motion.status(600)["state"]] == "you: still")
 
     # sample: shape, determinism, and that the follower fires, headless
+    # ---- tags that change address
+    def tag(addr, rssi=-60, kind=T.APPLE):
+        return T._dev(addr, rssi, mfg={kind: T._FINDMY} if kind == T.APPLE else {},
+                      uuids=[] if kind == T.APPLE else ["0000feed-0000-1000-8000-00805f9b34fb"])
+
+    def spin(rounds, every, also=lambda i: [], step=15.0):
+        """A tag that takes a new address every `every` rounds while you walk."""
+        s = T.Sweep(need_move=False)
+        for i in range(rounds):
+            s.feed([tag("C0:00:00:00:00:%02X" % (i // every))] + also(i), i * step)
+        return s, s.report((rounds - 1) * step)
+    s, rows = spin(40, 4)                                   # a new address every minute
+    ck("handoff: a tag that swaps address every minute is one follower",
+       len(rows) == 1 and rows[0]["level"] == "following" and len(rows[0]["was"]) == 9)
+    ck("handoff: the old address still leads to it",
+       s.current("C0:00:00:00:00:00") == "C0:00:00:00:00:09" and s.current("nope") == "nope")
+    s, rows = spin(12, 4, lambda i: [tag("D0:00:00:00:00:%02X" % (i // 4))])
+    ck("handoff: two candidates at once -> nothing joined", not any(d["was"] for d in rows))
+    s = T.Sweep(need_move=False)
+    for i in range(8):
+        s.feed([tag("C1:00:00:00:00:01")] if i < 4 else [tag("C1:00:00:00:00:02", kind=T.TILE_CID)], i * 15.0)
+    ck("handoff: another tag type is not it", not any(d["was"] for d in s.report(105.0)))
+    s = T.Sweep(need_move=False)
+    for i in range(8):
+        s.feed([tag("C1:00:00:00:00:01", -55)] if i < 4 else [tag("C1:00:00:00:00:02", -88)], i * 15.0)
+    ck("handoff: a far weaker one is not it", not any(d["was"] for d in s.report(105.0)))
+    s = T.Sweep(need_move=False)
+    for i in range(4):
+        s.feed([tag("C1:00:00:00:00:01")], i * 15.0)
+    s.feed([], 90.0)
+    s.feed([tag("C1:00:00:00:00:02")], 120.0)
+    ck("handoff: too late is not it", not any(d["was"] for d in s.report(120.0)))
+    s = T.Sweep(need_move=False)
+    for i in range(4):
+        s.feed([tag("C1:00:00:00:00:01")], i * 15.0)
+    s.mark_mine("C1:00:00:00:00:01")
+    s.feed([tag("C1:00:00:00:00:02")], 60.0)
+    ck("handoff: your own tag stays yours", s.report(60.0)[0]["mine"])
+    s, rows = spin(200, 20, step=3.0)                       # the real pace on the Zero
+    ck("handoff: a new address every minute at 3 s a round is one follower",
+       len(rows) == 1 and rows[0]["level"] == "following" and len(rows[0]["was"]) == 9)
+    s, rows = spin(200, 10, step=3.0)                       # each one near for 30 s
+    ck("handoff: strangers' tags passing one after another never add up",
+       not any(d["was"] for d in rows) and all(d["level"] == "passing" for d in rows))
+    s = T.Sweep(need_move=False)
+    for i in range(30):
+        s.feed([T._dev("50:00:00:00:00:%02X" % (i // 3), -60, mfg={T.APPLE: b"\x10\x05\x01"})], i * 15.0)
+    ck("handoff: phones (unknown types) are never joined", not any(d["was"] for d in s.report(435.0)))
+
+    # ---- the finder
+    def walked(levels):
+        s = T.Sweep(need_move=False)
+        for i, v in enumerate(levels):
+            s.feed([tag("C2:00:00:00:00:01", v)], i * 3.0)
+        return s.signal("C2:00:00:00:00:01", (len(levels) - 1) * 3.0)
+    ck("find: walking to it is warmer, away is colder, standing is steady",
+       [walked(x)["trend"] for x in (range(-90, -50, 4), range(-50, -90, -4), [-60] * 10)]
+       == ["warmer", "colder", "steady"])
+    ck("find: unknown device -> None", s.signal("nope", 1.0) is None)
+    ck("find: meter runs 0..1", (T.meter_frac(-120), T.meter_frac(-65), T.meter_frac(-20)) == (0.0, 0.5, 1.0))
     ck("sample: round is deterministic", T.sample_round(9) == T.sample_round(9))
     shelled = []
 

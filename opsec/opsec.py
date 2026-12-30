@@ -14,13 +14,28 @@ matters, and offers a one-key fix where a fix is safe:
   6 meshtastic     meshtasticd on the air (info only)
   7 hostname       an identifying hostname (optional fix, never in travel)
 
+and at what someone gets if they have the Zero in their hands:
+
+  8 boot files     did the unencrypted system files (boot partition, services,
+                   login rules, the lock itself) change since you last vouched
+                   for them? sha256 of each, kept with the app's state, which
+                   doodad-lock can encrypt
+  9 if taken       are the folders encrypted, and are they open right now
+ 10 ai model       does the agent's default model run on your own machine
+ 11 transmitters   which radios can send, and whether SILENT MODE holds
+
+SILENT MODE turns every transmitter off (Wi-Fi, Bluetooth, the LoRa daemon)
+and puts back exactly what it turned off. It is the ONE thing here that drops
+the network, tailscale with it: only ever from a confirmed keypress on the
+device, never from the CLI, travel mode or a fix.
+
 TRAVEL MODE flips the safe set in one go and HOME MODE reverts exactly what
 travel mode changed (the prior values are written to
 ~/.local/share/opsec/state.json BEFORE anything is changed).
 
 Hard rules: never touches tailscale, ssh, the firewall, or the active
 connection's link state (profile edits apply on the next connect; nothing is
-ever brought up/down or reapplied). Every privileged change goes through one
+ever brought up/down or reapplied), silent mode excepted. Every privileged change goes through one
 seam, _sudo(). A failed change is reported, never raised.
 
 Nothing here draws; main.py and cli.py import it. Headless without CP0_REAL a
@@ -29,12 +44,14 @@ stands in, every fix acts on that fake, and nothing ever shells out.
 """
 import copy
 import getpass
+import hashlib
 import ipaddress
 import json
 import fnmatch
 import os
 import re
 import subprocess
+import threading
 import sys
 import time
 
@@ -50,6 +67,8 @@ except Exception:  # noqa: BLE001
     HEADLESS = os.environ.get("CP0_HEADLESS") == "1"
 
 OK, LEAK, INFO = "OK", "LEAK", "INFO"
+CHECK = "CHECK"                          # not a leak: something to look at yourself
+RANK = {LEAK: 0, CHECK: 1, INFO: 2, OK: 3}      # worst first
 STATE_PATH = os.path.expanduser("~/.local/share/opsec/state.json")
 DROPIN = "/etc/NetworkManager/conf.d/99-opsec.conf"
 BT_MAIN_CONF = "/etc/bluetooth/main.conf"
@@ -60,6 +79,20 @@ NM_CONF_MAIN = "/etc/NetworkManager/NetworkManager.conf"
 AVAHI_SVC, AVAHI_SOCK = "avahi-daemon.service", "avahi-daemon.socket"
 UNITS = (AVAHI_SVC, AVAHI_SOCK, "systemd-resolved.service", "meshtasticd.service",
          "cp0-firewall.service")
+NET_TIMER = "cp0-net-watchdog.timer"     # turns Wi-Fi back on by itself when the link dies
+MESH_SVC = "meshtasticd.service"
+BOOT_PATH = os.path.join(os.path.dirname(STATE_PATH), "boot.json")
+# What decides which code runs before and at the first unlock. None of it can be
+# encrypted, so whoever holds the card can edit it. find's own arguments:
+# folders are walked, missing ones are skipped.
+BOOT_WATCH = ("/boot/firmware", "/etc/systemd/system", "/etc/pam.d", "/etc/sudoers",
+              "/etc/sudoers.d", "/etc/ssh/sshd_config", "/etc/ssh/sshd_config.d",
+              "/etc/ssh/authorized_keys", "/etc/ld.so.preload", "/etc/ld.so.conf.d",
+              "/etc/crontab", "/etc/cron.d", "/etc/rc.local", "/etc/profile",
+              "/etc/profile.d", "/etc/udev/rules.d", "/etc/doodad", "/etc/gh0st/unsandboxed",
+              "/usr/local/sbin", "/usr/bin/doodad-lock", "/usr/bin/gh0st", "/usr/bin/sudo",
+              "/usr/lib/systemd/systemd", "/usr/sbin/sshd")
+PI_SETTINGS = os.path.expanduser("~/.pi/agent/settings.json")
 WIFI_PROPS = ("802-11-wireless.ssid", "802-11-wireless.cloned-mac-address",
               "802-11-wireless.hidden", "ipv4.dhcp-send-hostname",
               "ipv6.dhcp-send-hostname")
@@ -163,6 +196,53 @@ class RealExec:
             return getpass.getuser()
         except Exception:  # noqa: BLE001
             return ""
+
+    def scan_boot(self):
+        """sha256 of every file in BOOT_WATCH, and where each symlink points.
+        -> (text, error). Needs root: sudoers and the lock's files are private."""
+        rc, out, err = _sudo("find", *BOOT_WATCH, "-xdev", "-type", "f",
+                             "-exec", "sha256sum", "{}", "+", timeout=60)
+        if not out.strip():                       # find exits 1 for a missing path
+            return "", (err or "no output").strip().splitlines()[-1][:70]
+        rc2, links, _ = _sudo("find", *BOOT_WATCH, "-xdev", "-type", "l",
+                              "-printf", "link:%l  %p\\n", timeout=30)
+        if rc == 124 or rc2 == 124:
+            return "", "timed out"
+        return out + links, ""
+
+    def load_boot(self):
+        try:
+            with open(BOOT_PATH) as f:
+                d = json.load(f)
+            return d if isinstance(d, dict) and isinstance(d.get("files"), dict) else None
+        except (OSError, ValueError):
+            return None
+
+    def save_boot(self, d):
+        try:
+            os.makedirs(os.path.dirname(BOOT_PATH), exist_ok=True)
+            tmp = BOOT_PATH + ".tmp"
+            with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600), "w") as f:
+                json.dump(d, f)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, BOOT_PATH)
+            return ""
+        except OSError as e:
+            return "can't save: %s" % (e.strerror or e)
+
+    def ai_model(self):
+        """The agent's default model: {name, local} or None if there's no agent."""
+        if not os.path.exists(PI_SETTINGS):
+            return None
+        try:
+            import cp0agent
+            cp0agent.FAKE = False           # the CLI is headless; this is the real device
+            models = cp0agent.load_models()
+            m = models.get((cp0agent.toggle_list(models) or [""])[0])   # as the agent picks it
+            return {"name": m["id"], "local": bool(m["local"])} if m else {"name": "", "local": None}
+        except Exception:  # noqa: BLE001 - no toolkit module: say so, don't guess
+            return {"name": "", "local": None}
 
 
 # ---------------------------------------------------------------- parsers
@@ -333,6 +413,54 @@ def parse_wifi_devs(dev_list, drivers):
     return out
 
 
+def parse_manifest(text):
+    """`sha256sum` lines plus our `link:TARGET  PATH` lines -> {path: digest}."""
+    out = {}
+    for line in (text or "").splitlines():
+        line = line.lstrip("\\")                 # sha256sum's mark for an escaped name
+        dig, sep, path = line.partition("  ")
+        if sep and path.startswith("/") and (dig.startswith("link:") or len(dig) == 64):
+            out[path] = dig
+    return out
+
+
+def manifest_id(files):
+    """One short digest for a whole manifest (None for no manifest)."""
+    if not files:
+        return None
+    body = "\n".join("%s %s" % (files[p], p) for p in sorted(files))
+    return hashlib.sha256(body.encode("utf-8", "surrogateescape")).hexdigest()[:16]
+
+
+def manifest_diff(old, new):
+    """[(word, path)]: changed / new / gone, by path."""
+    out = [("changed" if p in old else "new", p) for p in new if old.get(p) != new[p]]
+    out += [("gone", p) for p in old if p not in new]
+    return sorted(out, key=lambda x: x[1])
+
+
+def parse_lock(text):
+    """`doodad-lock status` -> dict. It answers like
+    "secret=pin unlocked=1 open=1 pin=set window=0": secret is what the lock
+    asks for next (password before setup), pin is set | off (waiting for the
+    passphrase) | none, window the seconds agents still have sudo."""
+    return dict(w.split("=", 1) for w in (text or "").split() if "=" in w)
+
+
+def parse_rfkill(text):
+    """`rfkill -rno TYPE,SOFT,HARD` -> {wifi|bluetooth: on|off}. A type is on
+    when any radio of it can send (the onboard one or a USB adapter)."""
+    out = {}
+    for line in (text or "").splitlines():
+        f = line.split()
+        if len(f) < 3 or f[0] not in ("wlan", "bluetooth"):
+            continue
+        k = "wifi" if f[0] == "wlan" else "bluetooth"
+        live = f[1] == "unblocked" and f[2] == "unblocked"
+        out[k] = "on" if live or out.get(k) == "on" else "off"
+    return out
+
+
 def conn_default(conf, key):
     v = conf.get("connection", {}).get(key)
     return v if v not in (None, "") else None
@@ -461,6 +589,15 @@ def sends_hostname(raw):
 def gather(ex):
     """Read everything the audit needs. Read-only; returns a plain dict."""
     s = {"errors": {}}
+    boot = {"text": "", "err": "no answer"}       # hashing takes a few seconds: alongside
+
+    def scan():
+        try:
+            boot["text"], boot["err"] = ex.scan_boot()
+        except Exception as e:  # noqa: BLE001 - an audit still shows the rest
+            boot["err"] = type(e).__name__
+    scanner = threading.Thread(target=scan, daemon=True)
+    scanner.start()
     rc, out, err = ex.run(["hostname"])
     s["hostname"] = out.strip() if rc == 0 else ""
     s["user"] = ex.user()
@@ -530,6 +667,25 @@ def gather(ex):
     s["listen"] = parse_ss(out) if rc == 0 else []
     if rc != 0:
         s["errors"]["listen"] = (err or "ss failed").strip()[:60]
+
+    scanner.join(95)
+    text, err = boot["text"], boot["err"]
+    s["boot"] = parse_manifest(text)
+    if err or not s["boot"]:
+        s["errors"]["boot"] = err or "nothing to read"
+    s["boot_base"] = ex.load_boot()
+
+    rc, out, err = ex.run(["doodad-lock", "status"], timeout=4)
+    s["lock"] = parse_lock(out) if rc == 0 else None
+    if rc not in (0, 127):
+        s["errors"]["lock"] = (err or out or "no answer").strip()[:60]
+    s["ai"] = ex.ai_model()
+
+    rc, out, err = ex.run(["rfkill", "-rno", "TYPE,SOFT,HARD"], timeout=4)
+    s["radios"] = parse_rfkill(out) if rc == 0 else {}
+    if rc != 0:
+        s["errors"]["radios"] = (err or "rfkill failed").strip()[:60]
+    s["net_timer"] = _read_unit(ex, NET_TIMER)
     return s
 
 
@@ -560,6 +716,17 @@ def ch_hostname(before, after):
     return {"kind": "hostname", "before": before, "after": after}
 
 
+def ch_radio(dev, before, after):
+    return {"kind": "radio", "dev": dev, "before": before, "after": after}
+
+
+def ch_boot(base, files):
+    """Vouch for the files as they are now. Only the digests travel in the
+    change (it lands in the history); the manifest itself is on the executor."""
+    return {"kind": "boot", "n": len(files), "before": manifest_id((base or {}).get("files")),
+            "after": manifest_id(files)}
+
+
 NM_SHORT = {"802-11-wireless.cloned-mac-address": "mac",
             "ipv4.dhcp-send-hostname": "send hostname v4",
             "ipv6.dhcp-send-hostname": "send hostname v6",
@@ -585,12 +752,19 @@ def describe(c, reverse=False):
                                      _fmt(a), _fmt(b))
     if k == "unit":
         name = c["unit"].replace("-daemon", "").replace(".service", "").replace(".", " ")
+        if a.get("file") == b.get("file"):       # only started or stopped
+            name = {NET_TIMER: "the wi-fi watchdog", MESH_SVC: "meshtastic (lora)"}.get(c["unit"], name)
+            return "%s: %s" % (name, "start" if b.get("active") == "active" else "stop")
         return "%s: %s → %s" % (name, _fmt(a), _fmt(b))
     if k == "file":
         name = os.path.basename(c["path"])
         return ("remove %s" % name) if b is None else ("write %s" % name)
     if k == "hostname":
         return "hostname: %s → %s" % (a, b)
+    if k == "radio":
+        return "%s: %s → %s" % (c["dev"], a, b)
+    if k == "boot":
+        return "remember %d files as good" % c["n"]
     return str(c)
 
 
@@ -656,6 +830,11 @@ def read_value(ex, c):
     if k == "hostname":
         rc, out, err = ex.run(["hostname"])
         return out.strip() if rc == 0 else None
+    if k == "radio":
+        rc, out, err = ex.run(["rfkill", "-rno", "TYPE,SOFT,HARD"], timeout=4)
+        return parse_rfkill(out).get(c["dev"]) if rc == 0 else None
+    if k == "boot":
+        return manifest_id((ex.load_boot() or {}).get("files"))
     return None
 
 
@@ -728,6 +907,18 @@ def write_value(ex, c, want):
                 return _err(rc, out, err)
             rc, out, err = ex.sudo(["hostnamectl", "set-hostname", want])
             return _err(rc, out, err) if rc != 0 else ""
+        if k == "radio":
+            if c["dev"] == "wifi":            # through NetworkManager, so it agrees
+                argv = ["nmcli", "radio", "wifi", want]
+            else:
+                argv = ["rfkill", "unblock" if want == "on" else "block", c["dev"]]
+            rc, out, err = ex.sudo(argv)
+            return _err(rc, out, err) if rc != 0 else ""
+        if k == "boot":
+            files = getattr(ex, "boot_files", None)
+            if not files or manifest_id(files) != want:
+                return "the files changed again: r to rescan"
+            return ex.save_boot({"at": _now(), "files": files})
     except Exception as e:  # noqa: BLE001
         return "%s: %s" % (type(e).__name__, e)
     return "unknown change kind %r" % k
@@ -755,7 +946,7 @@ class Store:
 
     def __init__(self, path=STATE_PATH):
         self.path = path
-        self.data = {"travel": None, "history": []}
+        self.data = {"travel": None, "silent": None, "history": []}
         self.err = ""
         if path and os.path.exists(path):
             try:
@@ -766,19 +957,28 @@ class Store:
             except (OSError, ValueError) as e:
                 self.err = "state unreadable: %s" % e
         # a hand-edited / damaged file must not crash startup
-        t = self.data.get("travel")
-        if t is not None and not (isinstance(t, dict) and isinstance(t.get("changes", []), list)):
-            self.err = "state file: ignored a malformed travel record"
-            self.data["travel"] = None
-        elif isinstance(t, dict):
-            t["changes"] = [c for c in t.get("changes", []) if isinstance(c, dict)]
+        for mode_ in ("travel", "silent"):
+            t = self.data.get(mode_)
+            if t is not None and not (isinstance(t, dict)
+                                      and isinstance(t.get("changes", []), list)):
+                self.err = "state file: ignored a malformed %s record" % mode_
+                self.data[mode_] = None
+            elif isinstance(t, dict):
+                t["changes"] = [c for c in t.get("changes", []) if isinstance(c, dict)]
         if not isinstance(self.data.get("history"), list):
             self.data["history"] = []
 
+    def record(self, mode_):
+        t = self.data.get(mode_)
+        return t if isinstance(t, dict) and t.get("on") else None
+
     @property
     def travel(self):
-        t = self.data.get("travel")
-        return t if isinstance(t, dict) and t.get("on") else None
+        return self.record("travel")
+
+    @property
+    def silent(self):
+        return self.record("silent")
 
     def save(self):
         self.data["history"] = self.data.get("history", [])[-50:]
@@ -877,6 +1077,30 @@ def plan_travel(snap):
     return out
 
 
+def plan_silent(snap):
+    """Every transmitter off. Order matters: the watchdog first, or it turns
+    Wi-Fi back on within 30 s; the revert runs backwards, so it starts last.
+    Units are only stopped, never disabled: a reboot brings them back."""
+    out = []
+    for unit, cur in ((NET_TIMER, snap.get("net_timer") or {}),
+                      (MESH_SVC, snap["units"].get(MESH_SVC, {}))):
+        if cur.get("active") == "active":
+            out.append(ch_unit(unit, cur, {"file": cur.get("file", ""), "active": "inactive"}))
+    for dev in ("bluetooth", "wifi"):
+        if snap.get("radios", {}).get(dev) == "on":
+            out.append(ch_radio(dev, "on", "off"))
+    return out
+
+
+def on_air(snap):
+    """What can transmit right now, in plain words."""
+    out = [w for k, w in (("wifi", "wi-fi"), ("bluetooth", "bt"))
+           if snap.get("radios", {}).get(k) == "on"]
+    if snap["units"].get(MESH_SVC, {}).get("active") == "active":
+        out.append("lora")
+    return out
+
+
 def hidden_ssids(snap):
     return [c["props"].get("802-11-wireless.ssid") or c["name"] for c in snap["wifi"]
             if c.get("props", {}).get("802-11-wireless.hidden", "no").lower() in ("yes", "true")]
@@ -898,7 +1122,8 @@ ACTIVE_NOTE = ("Profile edits apply the next time it connects. The active "
 
 def audit(snap):
     checks = []
-    for fn in (_a_bt, _a_scanrand, _a_profiles, _a_mdns, _a_listen, _a_mesh, _a_hostname):
+    for fn in (_a_bt, _a_scanrand, _a_profiles, _a_mdns, _a_listen, _a_mesh, _a_hostname,
+               _a_boot, _a_taken, _a_ai, _a_radio):
         try:
             checks.append(fn(snap))
         except Exception as e:  # noqa: BLE001
@@ -909,6 +1134,15 @@ def audit(snap):
 
 def leaks(checks):
     return sum(1 for c in checks if c["verdict"] == LEAK)
+
+
+def to_check(checks):
+    return sum(1 for c in checks if c["verdict"] == CHECK)
+
+
+def worst_first(checks):
+    """For the screens: leaks, then things to look at, info, ok. Stable."""
+    return sorted(checks, key=lambda c: RANK.get(c["verdict"], 9))
 
 
 def _a_bt(s):
@@ -1124,6 +1358,109 @@ def _a_hostname(s):
     return _check("hostname", "hostname", OK, h, "The hostname doesn't identify the device.")
 
 
+BOOT_LIMIT = ("This catches a quick edit of the card. It can't catch someone who also "
+              "replaced this app or the kernel, so if the Zero was out of your hands and "
+              "it matters, don't type your passphrase: put the card in another computer.")
+
+
+def _a_boot(s):
+    title = "boot files"
+    if s["errors"].get("boot"):
+        return _check("boot", title, INFO, "can't read",
+                      "Couldn't read the system files (it needs root): %s" % s["errors"]["boot"])
+    files, base = s["boot"], s.get("boot_base")
+    ch = [ch_boot(base, files)]
+    if not base:
+        return _check("boot", title, INFO, "not remembered yet",
+                      "The system itself isn't encrypted, so anyone holding the card could "
+                      "plant something that steals your passphrase. Remember the files now, "
+                      "while you trust them, and opsec will tell you when one changes. "
+                      + BOOT_LIMIT, ["%d files: boot, services, login, the lock" % len(files)],
+                      [_fix("boot", "remember these files as good", ch,
+                            "Do this only when the Zero has been in your hands.")])
+    diff = manifest_diff(base["files"], files)
+    when = (base.get("at") or "").replace("T", " ")[:16]
+    if not diff:
+        return _check("boot", title, OK, "unchanged",
+                      "Nothing that runs at startup has changed since you vouched for it. "
+                      + BOOT_LIMIT, ["%d files, remembered %s" % (len(files), when)])
+    items = ["%s %s" % d for d in diff[:20]]
+    if len(diff) > 20:
+        items.append("and %d more" % (len(diff) - 20))
+    fix = _fix("boot", "these changes are mine: remember them", ch,
+               "Only if you updated the Zero or changed these yourself.")
+    fix["about"] = list(items)                   # what you're vouching for
+    items.append("remembered %s" % when)
+    return _check("boot", title, CHECK, "%d changed" % len(diff),
+                  "Files that run at startup or guard the login aren't what you vouched for. "
+                  "An update or a change you made does this too. If you did neither, treat "
+                  "the Zero as tampered with. " + BOOT_LIMIT, items, [fix])
+
+
+def _a_taken(s):
+    title, lk = "if taken", s.get("lock")
+    keep = "wi-fi passwords and the mesh login stay readable on the card, so if it's lost, " \
+           "remove the Zero from the mesh right away"
+    if s["errors"].get("lock"):
+        return _check("taken", title, CHECK, "lock not answering",
+                      "The lock service didn't answer: %s" % s["errors"]["lock"])
+    if lk is None:
+        return _check("taken", title, INFO, "no folder lock",
+                      "doodad-lock isn't installed, so opsec can't tell whether your files "
+                      "are encrypted. If they aren't, whoever has the card can read them.", [keep])
+    if lk.get("secret") not in ("pin", "passphrase"):
+        return _check("taken", title, LEAK, "not encrypted",
+                      "The lock has no passphrase yet, so whoever has the card can read "
+                      "your files. Set it in Settings > System.", [keep])
+    win = int(lk["window"]) if str(lk.get("window", "")).isdigit() else 0
+    items = ["agents have sudo for %d more min" % max(1, win // 60)] if win else []
+    items.append("pin: " + {"set": "set", "off": "waiting for the passphrase"}.get(
+        lk.get("pin"), "not set"))
+    items.append(keep)
+    if lk.get("open") == "1":
+        return _check("taken", title, INFO, "folders open",
+                      "Your folders are encrypted on the card, but open until the next "
+                      "restart, even with the screen locked. If someone might take the Zero, "
+                      "power it off: p on the first screen does it and seals them.", items)
+    return _check("taken", title, OK, "sealed", "Your folders are encrypted and closed.", items)
+
+
+def _a_ai(s):
+    title, m = "ai model", s.get("ai")
+    if m is None:
+        return _check("ai", title, OK, "no agent", "The agent isn't set up here.")
+    if m["local"] is None:
+        return _check("ai", title, INFO, "can't tell",
+                      "Couldn't work out which model the agent uses by default.")
+    if m["local"]:
+        return _check("ai", title, OK, "your own", "The agent's default model runs on your own "
+                      "machine, so what you ask it stays with you.", [m["name"]])
+    return _check("ai", title, INFO, "cloud", "The agent's default model runs on someone else's "
+                  "computer. What you type, say or show it leaves the Zero.",
+                  [m["name"], "for anything sensitive, switch to a local model in the agent (/model)"])
+
+
+def _a_radio(s):
+    title, air = "transmitters", on_air(s)
+    if s["errors"].get("radios"):
+        return _check("radio", title, INFO, "can't read",
+                      "Couldn't read the radios: %s" % s["errors"]["radios"])
+    items = ["not counted: LoRa, sub-GHz and nRF apps, which only send while you use them",
+             "listening still works in silent mode: the SDR and GPS never transmit"]
+    if s.get("silent"):
+        if air:
+            return _check("radio", title, CHECK, "silent broken: " + ", ".join(air),
+                          "Silent mode is on, but something turned a transmitter back on "
+                          "(a restart does this). Press s to end silent mode, then s again.", items)
+        return _check("radio", title, OK, "silent", "Every transmitter is off. "
+                      "Press s to put them back.", items)
+    if not air:
+        return _check("radio", title, OK, "all off", "Nothing is transmitting.", items)
+    return _check("radio", title, INFO, ", ".join(air),
+                  "These can be heard and located by anyone nearby with the right receiver, "
+                  "whatever name or MAC they use. s (silent mode) turns them all off.", items)
+
+
 # ---------------------------------------------------------------- actions
 class Opsec:
     """The app's state: the executor, the state file, the latest audit."""
@@ -1137,16 +1474,45 @@ class Opsec:
         self.snap, self.checks = None, []
 
     def run_audit(self):
-        self.snap = gather(self.ex)
+        self.snap = self._gather()
         self.checks = audit(self.snap)
         return self.checks
+
+    def _gather(self):
+        snap = gather(self.ex)
+        snap["silent"] = self.silent_on
+        self.ex.boot_files = snap["boot"]           # what "remember" would save
+        return snap
 
     @property
     def travel_on(self):
         return self.store.travel is not None
 
+    @property
+    def silent_on(self):
+        return self.store.silent is not None
+
+    def plan_silent(self):
+        return plan_silent(self.snap or self._gather())
+
+    def plan_unsilent(self):
+        t = self.store.silent
+        return [c for c in reversed(t["changes"]) if _maybe_applied(c)] if t else []
+
+    def silent(self):
+        return self._enter("silent", plan_silent)
+
+    def unsilent(self):
+        return self._leave("silent")
+
+    def power_off(self):
+        """Clean shutdown: the folder key only lives in memory, so this seals
+        them. -> '' or an error."""
+        rc, out, err = self.ex.sudo(["systemctl", "poweroff"])
+        return "" if rc == 0 else _err(rc, out, err)
+
     def plan_travel(self):
-        return plan_travel(self.snap or gather(self.ex))
+        return plan_travel(self.snap or self._gather())
 
     def plan_home(self):
         t = self.store.travel
@@ -1164,16 +1530,22 @@ class Opsec:
         return res
 
     def travel(self):
+        return self._enter("travel", plan_travel)
+
+    def home(self):
+        return self._leave("travel")
+
+    def _enter(self, mode_, planner):
         """Save prior values first, then change. -> list of results."""
-        if self.travel_on:
-            return [{"ok": False, "err": "travel mode is already on", "text": "travel"}]
-        snap = gather(self.ex)
-        plan = plan_travel(snap)
+        if self.store.record(mode_):
+            return [{"ok": False, "err": "%s mode is already on" % mode_, "text": mode_}]
+        snap = self._gather()
+        plan = planner(snap)
         rec = {"on": True, "since": _now(), "hidden": hidden_ssids(snap),
                "changes": [dict(c, applied=False) for c in plan]}
-        self.store.data["travel"] = rec
+        self.store.data[mode_] = rec
         if not self.store.save() and self.store.path:
-            self.store.data["travel"] = None
+            self.store.data[mode_] = None
             return [{"ok": False, "err": self.store.err, "text": "save prior values"}]
         res = []
         for c in rec["changes"]:
@@ -1194,20 +1566,20 @@ class Opsec:
             res.append(r)
             if not self.store.save():
                 # on disk it's still "pending", which home also reverts
-                res.append({"ok": False, "err": "can't save state (%s); stopped. Home "
-                            "mode will still revert it" % self.store.err,
+                res.append({"ok": False, "err": "can't save state (%s); stopped. Turning "
+                            "the mode off will still revert it" % self.store.err,
                             "text": "record: " + describe(c)})
                 break
         return res
 
-    def home(self):
-        """Revert exactly what travel changed, newest first. The state file is
-        updated as part of the operation: if it can't be written, travel mode
-        stays on (in memory and on disk) and the result says so; running home
+    def _leave(self, mode_):
+        """Revert exactly what the mode changed, newest first. The state file is
+        updated as part of the operation: if it can't be written, the mode
+        stays on (in memory and on disk) and the result says so; running it
         again is safe because each revert just sets the saved prior value."""
-        t = self.store.travel
+        t = self.store.record(mode_)
         if not t:
-            return [{"ok": False, "err": "travel mode is off", "text": "home"}]
+            return [{"ok": False, "err": "%s mode is off" % mode_, "text": mode_}]
         orig = json.loads(json.dumps(t))
         res, keep = [], []
         for c in reversed(t["changes"]):
@@ -1220,12 +1592,12 @@ class Opsec:
         if keep:
             t["changes"] = keep
         else:
-            self.store.data["travel"] = None
+            self.store.data[mode_] = None
         if not self.store.save():
-            self.store.data["travel"] = orig
+            self.store.data[mode_] = orig
             res.append({"ok": False, "err": "values restored but can't save state (%s); "
-                        "travel mode still shows on. h again is safe" % self.store.err,
-                        "text": "home: record"})
+                        "%s mode still shows on. Turning it off again is safe"
+                        % (self.store.err, mode_), "text": "%s: record" % mode_})
         return res
 
 
@@ -1280,7 +1652,18 @@ def sample_world():
         "units": {AVAHI_SVC: unit("active", "enabled"), AVAHI_SOCK: unit("active", "enabled"),
                   "systemd-resolved.service": unit("inactive", "", "not-found"),
                   "meshtasticd.service": unit("active", "enabled"),
-                  "cp0-firewall.service": unit("active", "enabled")},
+                  "cp0-firewall.service": unit("active", "enabled"),
+                  NET_TIMER: unit("active", "enabled")},
+        # three startup files, one of them edited since it was vouched for
+        "boot": {"/boot/firmware/cmdline.txt": "a" * 64, "/etc/pam.d/sudo": "b" * 64,
+                 "/etc/systemd/system/doodad-lock.service": "c" * 64},
+        "boot_base": {"at": "2026-12-20T09:30:00",
+                      "files": {"/boot/firmware/cmdline.txt": "a" * 64, "/etc/pam.d/sudo": "0" * 64,
+                                "/etc/systemd/system/doodad-lock.service": "c" * 64}},
+        "lock": "secret=pin unlocked=1 open=1 pin=set window=0\n",
+        "ai": {"name": "example-cloud-model", "local": False},
+        "radios": {"wifi": "on", "bluetooth": "on"},
+        "power": "on",
         "listen": [
             ("tcp", "LISTEN", "0.0.0.0:22", "sshd"), ("tcp", "LISTEN", "[::]:22", "sshd"),
             ("tcp", "LISTEN", "127.0.0.1:631", "cupsd"),
@@ -1318,6 +1701,19 @@ class FakeExec:
     def read_file(self, path):
         return self.world["files"].get(path)
 
+    def scan_boot(self):
+        return "".join("%s  %s\n" % (d, p) for p, d in self.world["boot"].items()), ""
+
+    def load_boot(self):
+        return copy.deepcopy(self.world["boot_base"])
+
+    def save_boot(self, d):
+        self.world["boot_base"] = copy.deepcopy(d)
+        return ""
+
+    def ai_model(self):
+        return self.world["ai"]
+
     def listdir(self, path):
         pre = path.rstrip("/") + "/"
         return sorted(p[len(pre):] for p in self.world["files"]
@@ -1327,10 +1723,11 @@ class FakeExec:
         b = self.world["bt"]
         if not b.get("present"):
             return 1, "", "No default controller available\n"
+        power = b["powered"] if self.world["radios"]["bluetooth"] == "on" else "no"
         lines = ["Controller %s (public)" % b["addr"], "\tManufacturer: 0x000f (15)",
                  "\tName: %s" % b["name"], "\tAlias: %s" % b["alias"],
-                 "\tClass: 0x00000000 (0)", "\tPowered: %s" % b["powered"],
-                 "\tPowerState: %s" % ("on" if b["powered"] == "yes" else "off"),
+                 "\tClass: 0x00000000 (0)", "\tPowered: %s" % power,
+                 "\tPowerState: %s" % ("on" if power == "yes" else "off"),
                  "\tDiscoverable: %s" % b["discoverable"],
                  "\tDiscoverableTimeout: 0x000000b4 (180)",
                  "\tPairable: %s" % b["pairable"], "\tDiscovering: no"]
@@ -1388,6 +1785,11 @@ class FakeExec:
             return 0, "\n".join(blocks), ""
         if a == ["ss", "-H", "-tulpn"]:
             return self._ss()
+        if a == ["doodad-lock", "status"]:
+            return (0, w["lock"], "") if w["lock"] else (127, "", "doodad-lock: not installed")
+        if a == ["rfkill", "-rno", "TYPE,SOFT,HARD"]:
+            return 0, "".join("%s %s unblocked\n" % (t, "unblocked" if w["radios"][k] == "on" else "blocked")
+                              for t, k in (("wlan", "wifi"), ("bluetooth", "bluetooth"))), ""
         if a[:1] == ["cat"] and len(a) == 2:
             v = w["files"].get(a[1])
             return (0, v, "") if v is not None else (1, "", "No such file\n")
@@ -1424,6 +1826,15 @@ class FakeExec:
                 c["props"][k] = v
             return 0, "", ""
         if a == ["nmcli", "general", "reload", "conf"]:
+            return 0, "", ""
+        if a[:3] == ["nmcli", "radio", "wifi"] and len(a) == 4:
+            w["radios"]["wifi"] = a[3]
+            return 0, "", ""
+        if a[0] == "rfkill" and len(a) == 3:
+            w["radios"][a[2]] = "on" if a[1] == "unblock" else "off"
+            return 0, "", ""
+        if a == ["systemctl", "poweroff"]:
+            w["power"] = "off"
             return 0, "", ""
         if a[0] == "systemctl" and len(a) == 3:
             u = w["units"].setdefault(a[2], {"load": "loaded", "active": "inactive", "file": "disabled"})

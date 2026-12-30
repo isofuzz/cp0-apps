@@ -41,6 +41,15 @@ movement source has anything to say (no Wi-Fi adapter, too few APs, no GPS
 fix), movement is "unknown" and the time-only verdict stands, so nothing gets
 weaker silently. TRACKERS_NEED_MOVE=0 turns the check off.
 
+Changing addresses. Tags swap their Bluetooth address now and then (some every
+15 minutes, a home-made one can do it every minute) so that they can't be told
+apart by it. Then one tag looks like a string of short visitors, none of them
+there long enough to flag. So when a known tracker type goes quiet and exactly
+one new address of the SAME type shows up right after it, about as strong, the
+new one takes over the old one's record ("changed address 2x"). If two could be
+the match, neither is joined, and an address that stayed under 40 s never is:
+else strangers' tags on a busy street would add up to one "follower".
+
 Tyre sensors (TPMS), a second and separate source. Every car broadcasts four
 fixed tyre-pressure sensor IDs, so the same ID turning up near you again and
 again is the same car. With an RTL-SDR dongle and the user's say-so (it takes
@@ -90,6 +99,11 @@ WEAK_DBM = -80           # average below this is far, likely fixed or a neighbou
 NEAR_DBM = -65
 GONE_S = 180             # not heard for this long: no longer listed
 ROUND_S = 3.0            # real scanner: one round every few seconds
+
+HANDOFF_GAP_S = 30       # a tag's new address must show up this soon after the old one
+HANDOFF_STAY_S = 40      # how long an address must have stayed: a passer-by's hasn't
+HANDOFF_RECENT = 5       # compare its strength with this many of the last readings
+HANDOFF_DB = 14.0        # ...and be within this of them
 
 SAMPLE_ROUND_S = 15      # sample time: one round is 15 s of pretend time
 SAMPLE_TICK = 0.15       # real seconds between sample rounds (so ~100x fast)
@@ -430,6 +444,7 @@ class Sweep:
                 self.started = now
             self.rounds.append(now)
             self.rounds = [t for t in self.rounds if now - t <= WINDOW_S]
+            self._handoffs(devs, now)
             for d in devs:
                 addr = d.get("address")
                 if not addr:
@@ -441,6 +456,7 @@ class Sweep:
                     self.recs[addr] = r
                 r["last"] = now
                 r["total"] += 1
+                r.setdefault("since", now)              # when it took its present address
                 r["seen"].append((now, rssi))
                 for k in ("name", "alias", "mfg", "uuids", "addr_type", "service_data"):
                     r[k] = d.get(k)
@@ -454,6 +470,65 @@ class Sweep:
                 elif (r["last"] == now and not r.get("moved_ev")
                       and now - r["first"] >= WATCH_S):
                     self._motion(r, now)                # remember a move as it happens
+
+    def _handoffs(self, devs, now):
+        """Join a tag's new address to the record of the address it dropped (see
+        the module notes). Needs a one-to-one match, or nothing is joined."""
+        here = {d.get("address") for d in devs}
+        fresh, quiet = {}, {}
+        for d in devs:
+            a = d.get("address")
+            if a and a not in self.recs:
+                kind = classify(d)
+                if kind:
+                    fresh.setdefault(kind, []).append(d)
+        if not fresh:
+            return
+        for a, r in self.recs.items():
+            if (a not in here and now - r["last"] <= HANDOFF_GAP_S
+                    and r["last"] - r["since"] >= HANDOFF_STAY_S):
+                quiet.setdefault(classify(r), []).append(r)
+        for kind, new in fresh.items():
+            old = quiet.get(kind, [])
+            if len(new) != 1 or len(old) != 1:
+                continue
+            d, r = new[0], old[0]
+            rssi = d.get("rssi_raw", d.get("rssi"))
+            was = _mean([s for _, s in r["seen"][-HANDOFF_RECENT:] if s is not None])
+            if rssi is None or was is None or abs(rssi - was) > HANDOFF_DB:
+                continue
+            del self.recs[r["address"]]
+            r["was"] = (r.get("was") or []) + [r["address"]]
+            r["address"], r["since"] = d["address"], now
+            self.recs[r["address"]] = r
+            if r["was"][-1] in self.mine:                    # still yours after the swap
+                self.mine.add(r["address"])
+
+    def current(self, addr):
+        """The address a tag uses now, given one it used before."""
+        with self._lock:
+            if addr not in self.recs:
+                for a, r in self.recs.items():
+                    if addr in (r.get("was") or ()):
+                        return a
+        return addr
+
+    def signal(self, addr, now):
+        """For the finder: {rssi, age, hist, trend, best} of one device, or None.
+        rssi leans on the newest readings, so the meter follows you."""
+        with self._lock:
+            r = self.recs.get(addr)
+            seen = [(t, s) for t, s in r["seen"] if s is not None] if r else []
+        if not seen:
+            return None
+        hist = [s for _, s in seen[-40:]]
+        level, trail = hist[0], []
+        for s in hist:
+            level += 0.5 * (s - level)
+            trail.append(level)
+        d = trail[-1] - _mean(trail[-6:-2]) if len(trail) >= 6 else 0.0
+        return {"rssi": trail[-1], "age": now - seen[-1][0], "hist": trail, "best": max(trail),
+                "trend": "warmer" if d >= 2 else "colder" if d <= -2 else "steady"}
 
     def _motion(self, r, now):
         """Movement while r was heard. Once you have moved together it sticks
@@ -521,7 +596,7 @@ class Sweep:
             "mfg": r.get("raw_mfg") or {}, "svc": r.get("raw_svc") or {},
             "addr_type": r.get("addr_type"),
             "first": r["first"], "last": r["last"],
-            "move": mv, "capped": capped,
+            "move": mv, "capped": capped, "was": list(r.get("was") or []),
         }
 
     def report(self, now):
@@ -554,6 +629,8 @@ class Sweep:
                 fmt_dur(d["span"]), d["rounds"], d["ratio"],
                 "--" if d["avg"] is None else "%.0f" % d["avg"], d["std"], d["trend"]))
             lines.append("  " + move_text(d["move"]))
+            if d.get("was"):
+                lines.append("  earlier addresses: " + " ".join(d["was"]))
             for cid, hx in sorted(d["mfg"].items()):         # full payload; message() wraps it
                 lines.append("  mfg 0x%04X %s" % (cid, bytes.fromhex(hx).hex(" ")))
             for u, hx in sorted(d.get("svc", {}).items()):
@@ -1056,6 +1133,13 @@ class Feeder:
         src = self.tpms if str(addr).startswith("tpms:") else self.sweep
         return src.get(addr, now)
 
+    def current(self, addr):
+        return addr if str(addr).startswith("tpms:") else self.sweep.current(addr)
+
+    def signal(self, addr):
+        """None for a tyre sensor: it speaks too rarely to walk towards."""
+        return None if str(addr).startswith("tpms:") else self.sweep.signal(addr, self.now())
+
     def mark_mine(self, addr, on=True):
         src = self.tpms if str(addr).startswith("tpms:") else self.sweep
         src.mark_mine(addr, on)
@@ -1128,6 +1212,11 @@ def _tpms_advice(d):
             "time; only one that keeps coming back matters.")
 
 
+def meter_frac(rssi):
+    """dBm -> 0..1 for the finder: -95 is barely there, -35 is touching it."""
+    return max(0.0, min(1.0, (rssi + 95) / 60.0))
+
+
 def advice(d):
     """Plain what-to-do text for a device row (from Sweep.report)."""
     if d.get("src") == "tpms":
@@ -1137,6 +1226,7 @@ def advice(d):
                "carrying things: the lining and pockets of your bag, a jacket, "
                "under the seats and in the wheel arches of your car. "
                "A tag is small, often the size of a coin. "
+               "Press l to find it: the meter rises as you get closer. "
                % fmt_dur(d["span"]))
         if d["kind"]:
             out += ("Its own app can make it chirp: AirTags beep from an iPhone "

@@ -423,6 +423,29 @@ def _selftest():
     ck("seen: continuous bug 3/3, intermittent 1/3",
        ss[0]["seen"] == 3 and ss[1]["seen"] == 1 and ss[0]["sweeps"] == 3)
 
+    # --- watch: passes add up
+    wt = B.Watcher("bugs", B.sweep_sync("bugs", "baseline", fake=True).result, fake=True)
+    news = []
+    for i in range(6):
+        news.append(wt.add(B.Sweeper("bugs", "room", fake=True, delay=0, n=i).run().result))
+
+    def at(mhz):
+        return next((x for x in wt.found if abs(x["f"] - mhz * 1e6) < 2e5), None)
+    ck("watch: one sweep misses the bursty bug", not any(abs(x["f"] - 315e6) < 2e5 for x in news[0]))
+    ck("watch: a later pass catches it, once as new",
+       [sum(abs(x["f"] - 315e6) < 2e5 for x in n) for n in news] == [0, 1, 0, 0, 0, 0])
+    ck("watch: it's still listed after it goes quiet, as bursts",
+       at(315) and at(315)["hits"] == [2, 5] and B.pattern(at(315)) == "bursts")
+    ck("watch: the steady bug is seen every pass",
+       at(433.92)["seen"] == at(433.92)["sweeps"] == 6 and B.pattern(at(433.92)) == "steady")
+    ck("watch: passes of one bug never split it in two",
+       sum(abs(x["f"] - 433.92e6) < 2e5 for x in wt.found) == 1)
+    ck("watch: a wide video bug stays one entry, heard every pass",
+       [x["seen"] for x in wt.found if 1250e6 < x["f"] < 1266e6] == [6])
+    ck("watch: results have the single-sweep shape", wt.result()["level"] == "ALERT"
+       and set(wt.result()) == {"level", "suspects", "info", "preset", "gain", "base_t"})
+    ck("watch: no word on a pattern before 3 passes", B.pattern({"seen": 1, "sweeps": 2}) == "")
+
     # --- locate measurement on synthetic I/Q
     n = B.LOC_NFFT * B.LOC_FRAMES
     t = np.arange(n) / B.LOC_RATE

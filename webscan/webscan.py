@@ -9,6 +9,14 @@ turns their output into a ranked, plain-language findings list and an A-F grade:
   nikto     known weak spots in the web server
   nmap -sV  which common services answer on the host, and what they are
 
+Three more tools sit apart from those four (EXTRA_TOOLS). cli.py runs them
+through its known, crawl and xss commands; the screen app never does:
+
+  nuclei    known issues, from its templates (missing headers, default logins)
+  katana    the links a page leads to (a crawl)
+  dalfox    cross-site scripting in the parameters of one URL
+  httpx     what answers at the address (status code, title, server, CDN)
+
 No drawing, no cp0 GUI. main.py (screens) and cli.py (JSON CLI) import this.
 Tools are never imported. They run from PATH, or inside the Kali container via
 `gh0st kali -- <tool>` when that is what the device has. A missing tool does not
@@ -23,12 +31,15 @@ FAKE / CP0_REAL gate (same pattern as apps/scan):
 
 Only test a site you own or are allowed to test.
 """
+import json
 import os
 import re
 import shutil
 import subprocess
 import threading
 import time
+from collections import Counter
+from urllib.parse import urlsplit
 
 try:
     import cp0
@@ -56,6 +67,17 @@ TOOL_BLURB = {
 }
 # seconds per tool; nikto also gets its own -maxtime so it ends by itself.
 TIMEOUTS = {"whatweb": 60, "sslscan": 90, "nikto": 240, "nmap": 120}
+
+# The extra tools (nuclei, katana, dalfox), user binaries in ~/.local/bin. Kept
+# apart from TOOLS on purpose: run_scan() and the screen app still run exactly
+# the four tools above. CHECKS (the screen's list) and cli.py run these, behind
+# the confirm screen or --yes.
+EXTRA_TOOLS = ("nuclei", "katana", "dalfox", "httpx", "gobuster")
+# seconds each. These tools end by themselves (nuclei about 40 s for quick and
+# 3-4 min for full, httpx under 20 s), so the numbers only cap a hang. The
+# nuclei set `all` takes far longer and has its own timeouts (NUCLEI_TIMEOUTS).
+EXTRA_TIMEOUTS = {"katana": 90, "dalfox": 150, "httpx": 90, "gobuster": 900}
+HIDDEN_WORDS = "/usr/share/wordlists/dirb/common.txt"    # about 4600 common names
 
 # Ports nmap checks: the ones that matter for a web host, not a full sweep.
 NMAP_PORTS = "21,22,23,25,80,110,139,143,443,445,993,995,3306,3389,5432,6379,8080,8443,11211,27017"
@@ -101,33 +123,95 @@ def normalize_target(text):
             "url": url, "show": show}
 
 
+def normalize_url(text):
+    """normalize_target that keeps the path and query, as xss tests a whole
+    URL. -> target dict whose "url" is that URL (the # fragment is dropped:
+    a browser never sends it). Raises ValueError like normalize_target."""
+    s = (text or "").strip()
+    if re.search(r"\s", s):
+        raise ValueError("the address has a space in it")
+    t = normalize_target(s)
+    path = re.match(r"^(?:https?://)?[^/?#]*(.*)$", s, re.I).group(1)
+    t["url"] = t["url"][:-1] + path.split("#", 1)[0]
+    return t
+
+
+def _xss_param(param):
+    """A parameter name as dalfox's --p takes it: None, or a plain name with no
+    spaces that does not start with a dash."""
+    if not param:
+        return None
+    if not isinstance(param, str) or not re.fullmatch(r"[^\s\-][^\s]{0,63}", param):
+        raise ValueError("--param must be a plain parameter name, like q")
+    return param
+
+
 # ---------------------------------------------------------------- tool runner
+def _exe(tool):
+    """How to run `tool`: its name when PATH has it, its full path when only
+    ~/.local/bin has it (the launcher's PATH leaves that folder out), else None."""
+    if shutil.which(tool):
+        return tool
+    p = os.path.join(os.path.expanduser("~/.local/bin"), tool)
+    if os.path.isfile(p) and os.access(p, os.X_OK):
+        return p
+    return None
+
+
 def have(tool):
-    return shutil.which(tool) is not None or shutil.which("gh0st") is not None
+    return _exe(tool) is not None or shutil.which("gh0st") is not None
 
 
 def _tool_cmd(tool, args):
-    if shutil.which(tool):
-        return [tool] + args
+    exe = _exe(tool)
+    if exe:
+        return [exe] + args
     if shutil.which("gh0st"):
         return ["gh0st", "kali", "--", tool] + args
     return None
 
 
-def _run(argv, timeout):
-    """(rc, stdout, stderr); never raises. rc 127 missing, 124 timed out."""
+_RUNNING = set()
+
+
+def _run(argv, timeout, cancel=None):
+    """(rc, stdout, stderr); never raises. rc 127 missing, 124 timed out, 130
+    cancelled (the `cancel` Event was set). Output up to then is kept."""
     if argv is None:
         return 127, "", "tool not found"
     try:
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
-        return r.returncode, r.stdout, r.stderr
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, errors="replace")
     except FileNotFoundError:
         return 127, "", "tool not found"
-    except subprocess.TimeoutExpired as e:
-        out = e.stdout if isinstance(e.stdout, str) else ""
-        return 124, out, "timeout"
     except Exception as e:  # noqa: BLE001
         return 1, "", str(e)[:120]
+    _RUNNING.add(p)
+    end = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                so, se = p.communicate(timeout=0.3)
+                return p.returncode, so, se
+            except subprocess.TimeoutExpired:
+                cancelled = cancel is not None and cancel.is_set()
+                if cancelled or time.monotonic() > end:
+                    p.kill()
+                    so, _ = p.communicate()
+                    return (130, so, "cancelled") if cancelled else (124, so, "timeout")
+    finally:
+        if p.poll() is None:
+            p.kill()
+        _RUNNING.discard(p)
+
+
+def stop_all():
+    """Kill any tool still running, so nothing outlives the app."""
+    for p in list(_RUNNING):
+        try:
+            p.kill()
+        except OSError:
+            pass
 
 
 def tool_argv(tool, t):
@@ -142,6 +226,76 @@ def tool_argv(tool, t):
     if str(t["port"]) not in ports.split(","):
         ports += ",%d" % t["port"]
     return ["nmap", "-sV", "--version-light", "-Pn", "-p", ports, t["host"]]
+
+
+# ---------------------------------------------------------------- extra tool commands
+# The commands of the extra tools, built as argv lists (never a shell).
+# What known's --set runs: quick and full name their templates and leave out
+# the intrusive tags; all is the whole installed tree, web checks only, and
+# leaves out only dos.
+NUCLEI_SETS = ("quick", "full", "all")
+NUCLEI_TEMPLATES = {
+    "quick": ("http/misconfiguration/http-missing-security-headers.yaml",
+              "http/default-logins"),
+    "full": ("http/misconfiguration/http-missing-security-headers.yaml",
+             "http/default-logins", "http/exposures", "http/misconfiguration"),
+}
+NUCLEI_ETAGS = "intrusive,brute-force,dos,fuzz"        # tags quick and full never run
+NUCLEI_ETAGS_ALL = "dos"                             # the one tag all never runs
+# seconds nuclei may take: quick ends by itself in about 40 s and full in 3-4
+# minutes; all is a long job (20 minutes and more on the device)
+NUCLEI_TIMEOUTS = {"quick": 480, "full": 480, "all": 5400}
+KATANA_SKIP = "png,gif,css,ico,jpg,jpeg,svg,woff,woff2,mp4,webp"   # files, not pages
+
+
+def nuclei_argv(t, s="quick"):
+    """The exact nuclei command for target t and template set s (quick, full
+    or all). -ni is always there: it keeps nuclei off its makers' callback
+    servers, which would otherwise learn the host names it is asked about."""
+    if s not in NUCLEI_SETS:
+        raise ValueError("--set must be quick, full or all")
+    argv = ["nuclei", "-u", t["url"], "-ni", "-nc", "-silent", "-jsonl", "-ot", "-or",
+            "-c", "5", "-rl", "20", "-timeout", "10"]
+    if s == "all":
+        return argv + ["-pt", "http", "-etags", NUCLEI_ETAGS_ALL]
+    return argv + ["-t", ",".join(NUCLEI_TEMPLATES[s]), "-etags", NUCLEI_ETAGS]
+
+
+def katana_argv(t, depth):
+    """The exact katana command: crawl target t to a depth of 1 to 3."""
+    return ["katana", "-u", t["url"], "-d", str(depth), "-c", "3", "-rl", "10",
+            "-silent", "-nc", "-ef", KATANA_SKIP]
+
+
+def dalfox_argv(url, param=None):
+    """The exact dalfox command: scan one URL, all its parameters or just param."""
+    argv = ["dalfox", "scan", "--no-color", "-S", "-f", "json", "--workers", "5",
+            "-r", "20", "--timeout", "8", "--scan-timeout", "60", "--skip-mining",
+            "--limit", "10"]
+    if param:
+        argv += ["--p", param]
+    return argv + [url]
+
+
+def httpx_argv(t):
+    """The exact httpx command: one request to target t, answered in JSON."""
+    return ["httpx", "-u", t["url"], "-sc", "-title", "-server", "-td", "-cdn", "-json",
+            "-silent", "-nc", "-t", "5", "-rl", "10"]
+
+
+def gobuster_argv(t):
+    """The exact gobuster command: ask target t for each name in HIDDEN_WORDS,
+    at most 25 a second. -k: a home server's own certificate is fine."""
+    return ["gobuster", "dir", "-u", t["url"], "-w", HIDDEN_WORDS, "-t", "5", "--delay", "200ms",
+            "-q", "-z", "-k", "--no-color", "--no-error"]
+
+
+def _check_templates(path=None):
+    """nuclei needs its templates in ~/nuclei-templates before it can run.
+    Raises ValueError when that directory is missing."""
+    if not os.path.isdir(path or os.path.expanduser("~/nuclei-templates")):
+        raise ValueError("the nuclei templates are not installed (~/nuclei-templates "
+                         "is missing). `nuclei -ut` downloads them.")
 
 
 # ---------------------------------------------------------------- sample data
@@ -221,14 +375,134 @@ PORT     STATE    SERVICE  VERSION
 
 Nmap done: 1 IP address (1 host up) scanned in 9.31 seconds"""
 
-_SAMPLES = {"whatweb": _S_WHATWEB, "sslscan": _S_SSLSCAN, "nikto": _S_NIKTO,
-            "nmap": _S_NMAP}
+# One nuclei -jsonl line and one httpx -json line from real runs, for the
+# made-up site the other samples describe. The katana and dalfox samples are
+# those tools' whole output for it.
+_S_HTTPX = json.dumps({
+    "timestamp": "2026-12-29T23:45:11.288965382-08:00", "port": "@PORT@", "url": "@ORIGIN@",
+    "input": "@ORIGIN@", "title": "cp0 lab", "scheme": "@SCHEME@",
+    "webserver": "BaseHTTP/0.6 Python/3.13.5", "content_type": "text/html", "method": "GET",
+    "host": "@HOST@", "host_ip": "203.0.113.10", "path": "/", "time": "485.339076ms",
+    "a": ["203.0.113.10"], "tech": ["Python:3.13.5"], "words": 9, "lines": 4,
+    "status_code": 200, "content_length": 231, "failed": False,
+    "knowledgebase": {"pHash": 0},
+}) + "\n"
+
+_S_NUCLEI = json.dumps({
+    "template": "http/misconfiguration/http-missing-security-headers.yaml",
+    "template-url": "https://cloud.projectdiscovery.io/public/http-missing-security-headers",
+    "template-id": "http-missing-security-headers",
+    "info": {"name": "HTTP Missing Security Headers",
+              "tags": ["misconfig", "headers", "generic", "vuln"], "severity": "info",
+              "classification": {"cve-id": None, "cwe-id": ["cwe-693"]}},
+    "matcher-name": "x-content-type-options", "type": "http", "host": "@HOST@",
+    "port": "@PORT@", "scheme": "@SCHEME@", "url": "@ORIGIN@",
+    "matched-at": "@ORIGIN@", "ip": "203.0.113.10",
+    "timestamp": "2026-12-29T23:37:29.833135711-08:00",
+    "curl-command": "curl -X 'GET' -d '' -H 'Accept: */*' -H 'Accept-Language: en' "
+                    "-H 'User-Agent: Moz111a/5.0 (1Pad; CPU 0S 17_2 like Mac OS X) "
+                    "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Mobile/15E148 "
+                    "Safari/604.1' '@ORIGIN@'",
+    "matcher-status": True,
+}) + "\n"
+
+_S_KATANA = """\
+@ORIGIN@
+@ORIGIN@/search?q=a
+@ORIGIN@/page2.html"""
+
+# A raw string: the filter list holds an escaped quote and an escaped
+# backslash, and the JSON must see both as they are.
+_S_DALFOX = r"""
+{
+  "findings": [
+    {
+      "confidence": "high",
+      "confidence_reason": "payload reached an executable position in the parsed response",
+      "cwe": "CWE-79",
+      "data": "@ORIGIN@/search?q=%3Csvg%20onload%3Dalert%281%29%20class%3Ddlx92c15fcc%3E",
+      "detection_method": "reflection",
+      "evidence": "DOM verification successful for param q (DOM marker)",
+      "filter": {
+        "allowed": [
+          "\"",
+          "$",
+          "'",
+          "(",
+          ")",
+          "+",
+          ",",
+          "-",
+          ".",
+          "/",
+          ":",
+          ";",
+          "<",
+          "=",
+          ">",
+          "[",
+          "\\",
+          "]",
+          "`",
+          "{",
+          "|",
+          "}"
+        ],
+        "blocked": []
+      },
+      "inject_type": "inHTML",
+      "location": "Query",
+      "message_id": 606,
+      "message_str": "Triggered XSS Payload (DOM marker): q=<svg onload=alert(1) class=dlx92c15fcc>",
+      "method": "GET",
+      "param": "q",
+      "payload": "<svg onload=alert(1) class=dlx92c15fcc>",
+      "severity": "High",
+      "type": "V",
+      "type_description": "Vulnerable - dalfox asserts this input is exploitable; act on it"
+    }
+  ],
+  "meta": {
+    "credentials": false,
+    "custom_headers": [],
+    "dalfox_version": "3.4.0",
+    "dedup_mode": "exact",
+    "failed_requests": 0,
+    "findings_count": 1,
+    "incomplete": false,
+    "scan_duration_ms": 986,
+    "target_summary": [
+      {
+        "findings_count": 1,
+        "method": "GET",
+        "status": "findings",
+        "target": "@ORIGIN@/search?q=cp0lab"
+      }
+    ],
+    "targets": [
+      "@ORIGIN@/search?q=cp0lab"
+    ],
+    "targets_deduplicated": 0,
+    "total_requests": 13
+  }
+}"""
+
+_S_GOBUSTER = """\
+/admin                (Status: 301) [Size: 169] [--> @ORIGIN@/admin/]
+/backup               (Status: 403) [Size: 153]
+/index.html           (Status: 200) [Size: 231]
+/robots.txt           (Status: 200) [Size: 42]"""
+
+_SAMPLES = {"gobuster": _S_GOBUSTER, "whatweb": _S_WHATWEB, "sslscan": _S_SSLSCAN, "nikto": _S_NIKTO,
+            "nmap": _S_NMAP, "nuclei": _S_NUCLEI, "katana": _S_KATANA, "dalfox": _S_DALFOX,
+            "httpx": _S_HTTPX}
 
 
 def sample_output(tool, t):
     s = _SAMPLES[tool]
     for k, v in (("@URL@", t["url"].rstrip("/")), ("@HOST@", t["host"]),
-                 ("@PORT@", str(t["port"])), ("@CERTEND@", _sample_cert_end())):
+                 ("@PORT@", str(t["port"])), ("@CERTEND@", _sample_cert_end()),
+                 ("@SCHEME@", t["scheme"]), ("@ORIGIN@", "%s://%s" % (t["scheme"], t["show"]))):
         s = s.replace(k, v)
     return s
 
@@ -599,7 +873,7 @@ def run_scan(t, progress=None, raw=None, cancel=None):
             time.sleep(0.35)
             text, ok = sample_output(tool, t), True
         else:
-            rc, so, se = _run(_tool_cmd(tool, argv[1:]), TIMEOUTS[tool])
+            rc, so, se = _run(_tool_cmd(tool, argv[1:]), TIMEOUTS[tool], cancel)
             text = so
             # timeouts still return partial output worth reading
             ok = rc != 127 and (rc in (0, 124) or bool(so.strip()))
@@ -618,3 +892,359 @@ def run_scan(t, progress=None, raw=None, cancel=None):
 
 def new_cancel():
     return threading.Event()
+
+
+# ---------------------------------------------------------------- extra tool runs
+# What nuclei, katana and dalfox print, as plain dicts, and the three runs over
+# them. Like run_scan(), a run serves the sample in sample mode and runs
+# nothing. Only cli.py calls them, after its --yes gate.
+_NUCLEI_SEV = {"critical": HIGH, "high": HIGH, "medium": MED}    # everything else is low
+_DALFOX_SEV = {"V": HIGH, "R": MED}                              # A, I and the rest are low
+_XSS_FIX = ("Escape the value as HTML before the page prints it (template "
+            "auto-escaping does this), and allow only expected characters in "
+            "%s. A Content-Security-Policy limits any hole that is left.")
+_DALFOX_KEYS = ("type", "type_description", "severity", "param", "location",
+                "inject_type", "payload", "evidence", "data")
+
+
+def _strs(v):
+    """A tool field that may be a string, a list or missing -> list of strings."""
+    if not v:
+        return []
+    return [str(x) for x in (v if isinstance(v, list) else [v])]
+
+
+def _json_lines(text):
+    """The JSON objects in a tool's output, one per line. Anything else (its
+    progress, errors, broken lines) is passed over."""
+    for line in (text or "").splitlines():
+        line = line.strip()
+        if not line.startswith("{"):
+            continue
+        try:
+            d = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(d, dict):
+            yield d
+
+
+def _nuclei_finding(d):
+    """One nuclei JSON line -> a finding in the app's shape (sev, title, detail,
+    fix) that also keeps what nuclei said: id, severity as it reports it, tags,
+    matched_at, matcher and reference (info.reference, then cve and cwe ids)."""
+    info = d.get("info") or {}
+    cls = info.get("classification") or {}
+    tid = str(d.get("template-id") or "")
+    name = str(info.get("name") or tid or "finding")
+    matcher = str(d.get("matcher-name") or "")
+    raw = str(info.get("severity") or "unknown").lower()
+    at = str(d.get("matched-at") or d.get("url") or d.get("host") or "")
+    refs = _strs(info.get("reference")) + _strs(cls.get("cve-id")) + _strs(cls.get("cwe-id"))
+    fix = ("See " + ", ".join(refs) + " for the fix.") if refs else \
+        "Look up the template %s in the nuclei templates for the fix." % tid
+    return {"sev": _NUCLEI_SEV.get(raw, LOW), "src": "nuclei",
+            "title": "nuclei: " + name + (" (%s)" % matcher if matcher else ""),
+            "detail": "%s matched %s%s. nuclei rates it %s."
+                      % (name, matcher or "its pattern", " at " + at if at else "", raw),
+            "fix": fix, "id": tid, "severity": raw, "tags": _strs(info.get("tags")),
+            "matched_at": at, "matcher": matcher, "reference": refs}
+
+
+def parse_nuclei(text):
+    """nuclei -jsonl output -> ranked findings, one per issue (the same
+    template, matcher and place counts once). Lines that are not JSON objects,
+    its progress and errors, are skipped."""
+    out, seen = [], set()
+    for d in _json_lines(text):
+        f = _nuclei_finding(d)
+        key = (f["id"], f["matcher"], f["matched_at"])
+        if key not in seen:
+            seen.add(key)
+            out.append(f)
+    out.sort(key=lambda f: (_ORDER[f["sev"]], f["title"]))
+    return out
+
+
+def parse_katana(text, cap=300):
+    """katana's URL lines -> {urls, total, with_query, top_paths}. urls is
+    every address it found, unique and sorted, keeping at most cap. total and
+    with_query count all of them. top_paths is the ten most common first path
+    segments as {segment: count}, with "/" for the site's root."""
+    urls = sorted({l.strip() for l in (text or "").splitlines()
+                   if re.match(r"^https?://\S+$", l.strip())})
+    segs, nq = Counter(), 0
+    for u in urls:
+        p = urlsplit(u)
+        nq += bool(p.query)
+        segs[p.path.lstrip("/").split("/", 1)[0] or "/"] += 1
+    return {"urls": urls[:cap], "total": len(urls), "with_query": nq,
+            "top_paths": dict(segs.most_common(10))}
+
+
+def parse_dalfox(text):
+    """dalfox -f json report -> {findings, count, requests, scan_ms,
+    incomplete}. Each finding keeps what dalfox said about it (type,
+    severity, param, location, inject_type, payload, evidence, data) and gets
+    the app's sev, title, detail and fix. Raises ValueError when the report
+    is not one JSON object with a "findings" list."""
+    s = (text or "").strip()
+    try:
+        rep = json.loads(s[s.find("{"):s.rfind("}") + 1])
+    except ValueError:
+        rep = None
+    if not isinstance(rep, dict) or not isinstance(rep.get("findings"), list):
+        raise ValueError("dalfox printed no JSON report (%s)"
+                         % (_short(" ".join(s.split()), 60) or "nothing"))
+    out = []
+    for d in rep.get("findings") or []:
+        if not isinstance(d, dict):
+            continue
+        word = str(d.get("type_description") or "finding").split(" - ")[0].strip().lower()
+        param = str(d.get("param") or "")
+        f = {k: d.get(k) for k in _DALFOX_KEYS}
+        f.update(sev=_DALFOX_SEV.get(str(d.get("type") or ""), LOW), src="dalfox",
+                 title="dalfox: %s in %s" % (word, param or "the page"),
+                 detail="%s (%s, %s: %s)" % (d.get("evidence") or "", d.get("location") or "",
+                                           d.get("inject_type") or "", d.get("payload") or ""),
+                 fix=_XSS_FIX % (param or "the input"))
+        out.append(f)
+    meta = rep.get("meta") or {}
+    return {"findings": out, "count": len(out),
+            "requests": meta.get("total_requests"),
+            "scan_ms": meta.get("scan_duration_ms"),
+            "incomplete": bool(meta.get("incomplete"))}
+
+
+_HTTPX_KEYS = ("url", "status_code", "title", "webserver", "tech", "content_type",
+               "content_length", "scheme", "host", "host_ip", "failed")
+
+
+def parse_httpx(text):
+    """httpx -json output -> {url, status_code, title, webserver, tech,
+    content_type, content_length, scheme, host, host_ip, failed}, plus cdn_name
+    and cdn_type when httpx recognised a CDN (left out otherwise). The first
+    JSON line is the answer. Raises ValueError when there is none: the
+    target did not answer."""
+    for d in _json_lines(text):
+        out = {k: d.get(k) for k in _HTTPX_KEYS}
+        out["tech"] = _strs(d.get("tech"))
+        for k in ("cdn_name", "cdn_type"):      # httpx writes these as cdn-name
+            v = d.get(k, d.get(k.replace("_", "-")))
+            if v:
+                out[k] = v
+        return out
+    raise ValueError("the target did not answer")
+
+
+def _run_extra(tool, argv, t, timeout=None, raw=None, cancel=None):
+    """One extra tool against target t -> (output, rc, stderr); timeout is
+    the tool's own unless given. Sample mode returns the sample and runs
+    nothing. A tool that is missing raises ValueError; anything else is for
+    the caller to judge."""
+    if FAKE:
+        time.sleep(0.35)
+        so = sample_output(tool, t)
+        if raw is not None:
+            raw += ["$ " + " ".join(argv), so.strip()]
+        return so, 0, ""
+    rc, so, se = _run(_tool_cmd(tool, argv[1:]), timeout or EXTRA_TIMEOUTS[tool], cancel)
+    if raw is not None:
+        raw += ["$ " + " ".join(argv), so.strip() or se.strip() or "(no output)"]
+    if rc == 127:
+        raise ValueError("%s is not installed" % tool)
+    return so, rc, se
+
+
+def _failed(tool, rc, err, out="", timeout=None):
+    """Why an extra tool gave nothing to read: a timeout, its own last words
+    (stderr, else stdout) or its exit code."""
+    if rc == 124:
+        return "%s timed out after %d s with nothing to read" % (
+            tool, timeout or EXTRA_TIMEOUTS[tool])
+    said = " ".join((err or "").split()) or " ".join((out or "").split())
+    return "%s did not run (%s)" % (tool, _short(said, 100) if said else "exit %d" % rc)
+
+
+def run_known(t, s="quick", raw=None, cancel=None):
+    """nuclei against target t with template set s (quick, full or all; all is
+    a long job). -> {mode, target, set, findings, count, sev: {high, med,
+    low}}, or a ValueError when nuclei is missing, its templates are not
+    installed or it reported nothing."""
+    argv = nuclei_argv(t, s)
+    if not FAKE:
+        _check_templates()
+    text, rc, err = _run_extra("nuclei", argv, t, NUCLEI_TIMEOUTS[s], raw, cancel)
+    findings = parse_nuclei(text)
+    if not findings and rc != 0:
+        raise ValueError(_failed("nuclei", rc, err, text, NUCLEI_TIMEOUTS[s]))
+    return {"mode": mode(), "target": t["show"], "set": s, "findings": findings,
+            "partial": rc == 124, "count": len(findings),
+            "sev": {k: sum(1 for f in findings if f["sev"] == k) for k in (HIGH, MED, LOW)}}
+
+
+def run_crawl(t, depth=2, raw=None, cancel=None):
+    """katana against target t, following links 1 to 3 pages deep. -> {mode,
+    target, depth, urls, total, with_query, top_paths}, or a ValueError when
+    the depth is out of range or katana reported nothing."""
+    if not isinstance(depth, int) or not 1 <= depth <= 3:
+        raise ValueError("--depth must be 1 to 3")
+    text, rc, err = _run_extra("katana", katana_argv(t, depth), t, None, raw, cancel)
+    res = parse_katana(text)
+    if not res["total"] and rc != 0:
+        raise ValueError(_failed("katana", rc, err, text))
+    res.update(mode=mode(), target=t["show"], depth=depth)
+    return res
+
+
+def run_xss(url, param=None, raw=None, cancel=None):
+    """dalfox scan of the parameters in one URL (or only param). The URL needs
+    a query string (?q=1) unless param is given. -> {mode, target, param,
+    findings, count, requests, scan_ms, incomplete}, or a ValueError for a bad
+    URL or param, or when dalfox printed no report."""
+    t = normalize_url(url)
+    param = _xss_param(param)
+    if param is None and not urlsplit(t["url"]).query:
+        raise ValueError("the URL has no parameter to test. Give a URL with one "
+                         "(like https://host/search?q=1) or pass --param NAME.")
+    text, rc, err = _run_extra("dalfox", dalfox_argv(t["url"], param), t, None, raw, cancel)
+    try:
+        res = parse_dalfox(text)
+    except ValueError:
+        raise ValueError(_failed("dalfox", rc, err, text)) from None
+    res.update(mode=mode(), target=t["url"], param=param or "")
+    return res
+
+
+def run_probe(t, raw=None, cancel=None):
+    """httpx against target t: what answers at that address. ONLY after the
+    --yes gate. -> parse_httpx's dict plus mode and target. Raises ValueError
+    when the target did not answer or httpx could not run."""
+    text, rc, err = _run_extra("httpx", httpx_argv(t), t, None, raw, cancel)
+    try:
+        res = parse_httpx(text)
+    except ValueError:
+        if rc != 0:
+            raise ValueError(_failed("httpx", rc, err, text)) from None
+        raise            # httpx ran and heard nothing back
+    res.update(mode=mode(), target=t["show"])
+    return res
+
+
+_GOBUSTER_RE = re.compile(r"^(/?\S+)\s+\(Status: (\d+)\)(?:\s+\[Size: (\d+)\])?(?:\s+\[--> (\S+)\])?")
+
+
+def parse_gobuster(text):
+    """gobuster's lines -> [{path, status, size, to}] sorted by path; `to` is
+    where a redirect points. Anything else it prints is skipped."""
+    out = {}
+    for ln in (text or "").splitlines():
+        m = _GOBUSTER_RE.match(re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", ln).strip())   # -z still sends erase codes
+        if m:
+            path = "/" + m.group(1).lstrip("/")
+            out[path] = {"path": path, "status": int(m.group(2)),
+                         "size": int(m.group(3)) if m.group(3) else None, "to": m.group(4) or ""}
+    return [out[k] for k in sorted(out)]
+
+
+def run_hidden(t, raw=None, cancel=None):
+    """gobuster against target t: which common page names exist there. ONLY after
+    the confirm or --yes. -> {mode, target, pages, count, partial}, or a
+    ValueError when gobuster is missing or could not run."""
+    text, rc, err = _run_extra("gobuster", gobuster_argv(t), t, None, raw, cancel)
+    pages = parse_gobuster(text)
+    if not pages and rc != 0:
+        raise ValueError(_failed("gobuster", rc, err, text))
+    return {"mode": mode(), "target": t["show"], "pages": pages, "count": len(pages),
+            "partial": rc != 0}
+
+
+def _page_note(p):
+    s = p["status"]
+    what = ("It opens for anyone." if s == 200 else
+            "It sends visitors to %s." % (p["to"] or "another address") if 300 <= s < 400 else
+            "It exists but needs a login." if s == 401 else
+            "It exists but refuses visitors." if s == 403 else
+            "The server failed while answering." if s >= 500 else "The server answered.")
+    return ("%s\n\nstatus %d. %s\n\nA page is not a problem by itself. Check that you know this one "
+            "and meant it to be reachable." % (p["path"], s, what))
+
+
+# ---------------------------------------------------------------- the screen's checks
+# What main.py offers once a target is typed. Add a check here and it shows up
+# there. (id, name, about how long, tool, what it does)
+CHECKS = (
+    ("scan", "full check", "4-9 min", "4 tools", "Runs whatweb, sslscan, nikto and nmap, "
+     "then grades the site. nikto sends thousands of requests."),
+    ("probe", "what answers", "20 s", "httpx", "Asks for the page once: status, title, "
+     "server software, CDN."),
+    ("known", "known issues", "45 s", "nuclei", "Missing security headers and default "
+     "logins, which it tries on the site."),
+    ("known-full", "known issues, more", "4 min", "nuclei", "Adds exposed files and "
+     "misconfigurations. Hundreds of requests."),
+    ("crawl", "pages and links", "10 s", "katana", "Follows the site's links two levels "
+     "deep and lists the pages."),
+    ("hidden", "hidden pages", "4 min", "gobuster", "Asks for 4600 common page names, "
+     "25 a second, and lists the ones that exist."),
+    ("xss", "script injection", "5-60 s", "dalfox", "Sends test scripts in an address's "
+     "?name=value parts to see if the page runs them."),
+)
+CHECK = {c[0]: c for c in CHECKS}
+
+
+def run_check(cid, t, raw=None, cancel=None):
+    """One of CHECKS except "scan" (that is run_scan) against target t. ONLY
+    called after the on-screen confirm. Raises ValueError as the runs do."""
+    if cid == "probe":
+        return run_probe(t, raw, cancel)
+    if cid in ("known", "known-full"):
+        return run_known(t, "full" if cid == "known-full" else "quick", raw, cancel)
+    if cid == "crawl":
+        return run_crawl(t, 2, raw, cancel)
+    if cid == "hidden":
+        return run_hidden(t, raw, cancel)
+    if cid == "xss":
+        return run_xss(t["url"], None, raw, cancel)
+    raise ValueError("unknown check")
+
+
+def check_rows(cid, res):
+    """A run_check() result as list rows: [{left, right, note, url}]. `note` is
+    what enter shows; `url` is set on a crawled page that has parameters."""
+    if cid == "probe":
+        rows = [("status", res.get("status_code")), ("title", res.get("title")),
+                ("server", res.get("webserver")), ("runs", ", ".join(res.get("tech") or [])),
+                ("cdn", res.get("cdn_name")), ("address", res.get("host_ip")),
+                ("type", res.get("content_type")), ("bytes", res.get("content_length"))]
+        return [{"left": k, "right": _short(str(v), 26), "note": "%s: %s" % (k, v), "url": None}
+                for k, v in rows if v not in (None, "")]
+    if cid == "crawl":
+        out = []
+        for u in res["urls"]:
+            p = urlsplit(u)
+            path = (p.path or "/") + ("?" + p.query if p.query else "")
+            out.append({"left": _short(path, 34), "right": "", "note": u,
+                        "url": u if p.query else None})
+        return out
+    if cid == "hidden":
+        return [{"left": _short(p["path"], 32), "right": str(p["status"]), "note": _page_note(p),
+                 "url": None} for p in res["pages"]]
+
+    def head(f):                 # the matcher first: it is what tells nuclei's rows apart
+        name = f["title"].split(": ", 1)[-1]
+        m = f.get("matcher")
+        return _short("%s: %s" % (m, name.replace(" (%s)" % m, "")) if m else name, 36)
+    return [{"left": sev_mark(f["sev"]) + head(f), "right": "",
+             "note": "%s\n\n%s\n\nWhat to do: %s" % (f["title"], f["detail"], f["fix"]),
+             "url": None} for f in res["findings"]]
+
+
+def check_summary(cid, res):
+    """(short count for the title, what an empty list means)."""
+    if cid == "probe":
+        return "up", "no details came back"
+    if cid == "crawl":
+        return "%d pages" % res["total"], "no pages found"
+    cut = res.get("partial") or res.get("incomplete")
+    return ("%d found%s" % (res["count"], ", cut short" if cut else ""),
+            "cut short: nothing found so far" if cut else "nothing found by this check")

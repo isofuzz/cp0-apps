@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 # cp0-nrf24: headless JSON CLI for the nrf24 app (the cp0 CLI convention).
-# Installs as a symlink: ln -sf ~/apps/jacker/cp0-nrf24 ~/.local/bin/cp0-jacker
-exec python3 "$HOME/apps/jacker/cli.py" "$@"
+# Installs as a symlink: ln -sf ~/apps/nrf24/cp0-nrf24 ~/.local/bin/cp0-nrf24
+exec python3 "$HOME/apps/nrf24/cli.py" "$@"

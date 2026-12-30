@@ -1,7 +1,7 @@
 ---
 title: Port scanning
 sub: How nmap finds open ports, and what it can tell from them
-apps: lanscan, kali, lookup; nmap and Python
+apps: lanscan, lookup; nmap and Python
 see: tcp-udp, arp, cves, discovery
 facts:
   Tool: nmap, Gordon Lyon, 1 Sep 1997
@@ -87,6 +87,6 @@ Scan only networks you own or have permission to test.
 2. Press `enter` on a device for its ports and services, and `?` for a plain explanation of each one.
 3. Press `tab` for the report card: a grade from A to F and a list of findings, marked `!!` (fix now), `!` (check) or `·` (minor). `enter` jumps to the device.
 4. Press `v` for the raw arp-scan and nmap output behind the screens. Each port line has a STATE column.
-5. For versions, open `kali`, choose **recon**, then **nmap**, and enter the router's address. This runs `nmap -sV --version-light` through `sudo`, so it is a SYN scan with service detection.
+5. For versions, open a terminal and run `sudo nmap -sV --version-light` followed by the router's address. With `sudo` it is a SYN scan with service detection.
 
 From a laptop on the same network, run `nmap -p 22` against the Zero's address: `open` means SSH accepts connections from the LAN, `filtered` means a firewall drops them first. Then open `lookup`, choose **shodan** and pick the public IP from the list: it shows what Shodan's own scanners have recorded for the network as seen from the internet.

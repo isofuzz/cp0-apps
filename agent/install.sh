@@ -104,15 +104,15 @@ ssh "$HOST" "chmod +x ~/.pi/agent/skills/homeassistant/ha && ln -sf ~/.pi/agent/
 # clone (so `git pull` there updates it) and writes the per-folder files of the
 # skill from the apps' own docstrings and the live home layout.
 scp -q "$DIR/skills/tools/SKILL.md" "$DIR/skills/tools/recipes.txt" "$HOST:.pi/agent/skills/tools/"
-ssh "$HOST" "ln -sf ~/apps/agents/cp0-tool ~/.local/bin/cp0-tool && ~/.local/bin/cp0-tool --refresh"
+ssh "$HOST" "ln -sf ~/apps/agent/cp0-tool ~/.local/bin/cp0-tool && ~/.local/bin/cp0-tool --refresh"
 # cp0-skill: edit the agent's own skills/prompt by hand (source in this clone ->
 # ~/.pi live copy). Runs from ~/apps like cp0-tool, so `git pull` updates it.
-ssh "$HOST" "chmod +x ~/apps/agents/cp0-skill && ln -sf ~/apps/agents/cp0-skill ~/.local/bin/cp0-skill"
+ssh "$HOST" "chmod +x ~/apps/agent/cp0-skill && ln -sf ~/apps/agent/cp0-skill ~/.local/bin/cp0-skill"
 # notes: cp0-vault reads and writes the vault. Local turns: the notes reader's key and the
 # outbox; cloud turns: ~/.ssh/cp0_research, which the vault confines to Research/
 # (VAULT_RESEARCH_CMD below registers it on your notes server).
 scp -q "$DIR/skills/notes/SKILL.md" "$HOST:.pi/agent/skills/notes/"
-ssh "$HOST" 'ln -sf ~/apps/agents/cp0-vault ~/.local/bin/cp0-vault
+ssh "$HOST" 'ln -sf ~/apps/agent/cp0-vault ~/.local/bin/cp0-vault
   test -f ~/.ssh/cp0_research || ssh-keygen -q -t ed25519 -N "" -C cp0-research -f ~/.ssh/cp0_research'
 # datasheets: cp0-tool datasheet needs pdftotext (cardputer repo system/pdf/install.sh)
 

@@ -16,15 +16,18 @@ the stock M5 OS and on Gh0st OS.
 
 What's here that you won't find bundled anywhere else:
 
-- **Counter-surveillance, as one kit.** Find ALPR/Flock cameras and hidden cameras (`findcam`), notice
-  a Bluetooth tracker that keeps following you as you move (`trackers`), spot card skimmers
-  (`skimmer`), sweep a room for RF bugs against a trusted baseline (`bugsweep`), watch for fake cell
+- **Counter-surveillance, as one kit.** Find ALPR/Flock cameras and hidden cameras (`findcam`, with a
+  guided search by hand for the ones no radio can see), notice a Bluetooth tracker that keeps following
+  you as you move, even when it changes address, and walk to it (`trackers`), spot card skimmers
+  (`skimmer`), sweep a room for RF bugs against a trusted baseline, or
+  keep watching for ones that only send in bursts (`bugsweep`), watch for fake cell
   towers (`cellwatch`), rogue access points and Wi-Fi attacks (`apwatch`, `pineap`, `sentry`), BLE spam
   (`blewatch`), new or spoofing devices on your LAN (`lanwatch`), suspicious USB devices (`usbsee`).
   Every detector gives a plain verdict: clear, suspect or alert.
 - **A device that doesn't leak about you.** `opsec` audits what the CardputerZero itself gives away
-  (MAC, hostname, Bluetooth name, saved networks, listening services) and has a travel mode you can
-  undo exactly.
+  (MAC, hostname, Bluetooth name, saved networks, listening services), notices when its startup files
+  change, and has a travel mode and a radio-silent mode you can undo exactly. `wardrive` leaves the
+  area around home out of what it uploads.
 - **Learn while you do.** `handbook` is a 108-chapter offline textbook (Linux, networks, radio,
   hardware, attack and defence, with history) whose exercises use the apps on the device. `hamexam`
   trains for the US and Canadian amateur radio licences.
@@ -46,7 +49,7 @@ What's here that you won't find bundled anywhere else:
 | radio/lora | lora-chat, meshcore, meshtastic |
 | radio/sub-ghz, nfc, nrf, ir | signals, subghz-chat, tags, uhfrfid, nrf24, nrf52840, remote, ir-chat |
 | radio | morse |
-| net | hashcatch, kali, lanscan, lanwatch, lookup, mitm, revshell, traffic, tunnel, webscan |
+| net | hashcatch, lanscan, lanwatch, lookup, mitm, revshell, traffic, tunnel, webscan |
 | hardware | arduino, badusb, devices, diskwriter, gadget, geiger, logic, sensors, tigard, usbcheck, visuals |
 | camera | camera, microscope |
 | system | opsec, status |

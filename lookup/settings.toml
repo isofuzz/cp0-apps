@@ -1,4 +1,8 @@
 # lookup: settings it reads. Put values in ~/.config/cp0/settings (or `cp0-app set NAME value`), never in this file.
 
+[settings.LOCAL_SUFFIXES]
+about = "Your own private name suffixes (tailnet, homelab), space separated; names under them are never sent to internet lookups"
+example = "lab tailnet"
+
 [secrets.SHODAN_KEY]
 about = "Shodan API key for fuller host lookups; without it the free InternetDB lookup is used"

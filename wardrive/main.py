@@ -47,6 +47,11 @@ ABOUT = (
     "WiGLE upload: make an API token at wigle.net (Account), then run "
     "cp0-secret set wigle and enter NAME:TOKEN. Nothing is uploaded unless you "
     "ask for it.\n\n"
+    "The upload leaves out everything heard near home and near where the run "
+    "started and stopped, so the map doesn't lead to your door. Home is the "
+    "LOCATION setting; WARDRIVE_HOME_M is how far around it, 400 m if unset. The "
+    "gap is off-centre on purpose. Your files on the Zero stay complete. A regular "
+    "route can still give away your part of town.\n\n"
     "Settings in ~/.config/cp0/settings: WARDRIVE_UNITS=imperial, "
     "WARDRIVE_EXPORT_DIR (a folder for a note and map of each run, e.g. in the "
     "notes outbox ~/notes-outbox, which syncs to the vault), WARDRIVE_BLE=0.\n\n"
@@ -477,11 +482,24 @@ def main():
                         "NAME:TOKEN. Or upload the .csv file at wigle.net yourself.",
                         title="WiGLE")
             return
-        c = app.menu(["cancel", "upload this run"], title="send to wigle.net?", selected=0)
-        if c != 1:
+        try:
+            sp = WD.home_split(st.run.id)
+        except OSError as e:
+            app.message("can't read this run: %s" % (e.strerror or e), title="WiGLE")
+            return
+        c = app.menu(["cancel", "upload %d, leave out home (%d)" % (sp["kept"], sp["hidden"])
+                      if sp["kept"] else "all %d are near home" % sp["hidden"],
+                      "upload everything, home too"], title="send to wigle.net?", selected=0)
+        if c not in (1, 2):
             return
         app.busy("uploading to WiGLE…")
-        ok, msg = WD.wigle_upload(st.run.id)
+        ok, msg = WD.wigle_upload(st.run.id, hide_home=c == 1)
+        if ok and c == 1:
+            msg += ("\n\nLeft out %d rows within about %s of home and of where the run "
+                    "started and stopped." % (sp["hidden"], WD.fmt_dist(WD.home_radius())))
+            if not sp["home"]:
+                msg = msg.replace("home and of ", "") + (" Set LOCATION in ~/.config/cp0/settings "
+                                                         "so home is always left out.")
         app.message(msg, title="WiGLE")
 
     while app.running:

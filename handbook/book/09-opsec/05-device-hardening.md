@@ -4,10 +4,10 @@ sub: Keeping a pocket computer from becoming a beacon
 apps: opsec; ss in a terminal
 see: privileges, scanning, discovery, hid-attacks
 facts:
-  opsec checks: 7, from bluetooth to hostname
+  opsec checks: 11, on the air and in the hand
   Open ports: ss -tlnp
   SSH: keys only, PasswordAuthentication no
-  Card: plain ext4, readable in any reader
+  Card: personal folders encrypted, system files not
   Undo file: ~/.local/share/opsec/state.json
 ---
 A pocket computer joins strange networks, carries several radios and holds keys and tokens for other systems. A tool meant for spotting surveillance is a poor one if it announces itself by name in every café and answers connections from anyone on the same Wi-Fi. The Zero is a small Debian Linux machine running from a microSD card, so what applies to it applies to most single-board computers, travel routers and handheld hacking tools.
@@ -34,7 +34,9 @@ NetworkManager randomises the MAC address used for scans by default. Once connec
 
 ## What the card gives up
 
-The Zero's card is a plain ext4 filesystem. Anyone who takes it out can read every file on another Linux machine, including SSH keys, API tokens and Wi-Fi passwords. Full-disk encryption with LUKS closes that, at the cost of a passphrase at every boot and some processor time. Without it, the practical measures are to keep few secrets, keep them in files readable only by their owner, protect SSH keys with a passphrase, and prefer tokens that are narrow in scope and easy to revoke.
+A card taken out of a small computer can be read on any other Linux machine. On a plain filesystem that means every file: SSH keys, API tokens, Wi-Fi passwords. Full-disk encryption with LUKS closes that, at the cost of a passphrase at every boot. The Zero takes a middle road. `doodad-lock` encrypts the personal folders with a passphrase, and leaves the system readable so it can start by itself. Two things follow. Wi-Fi passwords and the mesh login are still legible on the card, so a lost device should be removed from the mesh at once. And the folders are only sealed while the device is off: once the passphrase has been typed the key stays in memory, even behind a locked screen.
+
+A readable system is also a writable one. In 2009 Joanna Rutkowska described the *evil maid* attack: someone with a few minutes alone with an encrypted laptop replaces its unencrypted boot code with a version that records the passphrase, and collects it on a second visit. Phones and modern laptops answer this with a chain of signatures that starts in the chip. Where that is missing, the fallback is to fingerprint the startup files while they are trusted and compare them later. It catches a careless edit. It cannot catch an attacker who also replaces the program that does the comparing.
 
 The USB port is another way in. A cable or stick that claims to be a keyboard can type commands within a second of being plugged in. The Zero runs usbguard, which blocks new keyboard-type devices until they are approved in `usbcheck`.
 
@@ -44,10 +46,12 @@ Updates close holes that are already public, which are the ones attackers try fi
 
 `opsec` audits what the Zero itself gives away and offers fixes. Nothing changes without a confirmation.
 
-1. Open `opsec`. The title shows a score such as `2 leaks` or `clean`; below it are seven checks, each marked `ok`, `info` or `LEAK`.
+1. Open `opsec`. The title shows a score such as `2 leaks` or `clean`; below it are the checks, worst first, each marked `ok`, `info`, `CHECK` or `LEAK`.
 2. Move to **listening** and press `enter`. The page lists each socket open to the local network and whether `cp0-firewall` is active. Compare it with `ss -tlnp` in a terminal.
 3. Open **wifi profiles**. Each saved network is listed with its problems: a real MAC, a hidden name, or a hostname sent over DHCP.
 4. Back on the summary, press `t` for travel mode. The confirmation lists every change: Bluetooth hidden and not pairable with a generic name, avahi off, each profile given its own random MAC and told to keep the hostname to itself. Press `y`, then `r` to audit again.
 5. Press `h` and `y` for home mode, which puts back exactly what travel mode changed.
+6. Open **boot files** and press `enter` to remember them as good. After the next system update, open it again and read which files the update touched.
+7. Press `s` for silent mode. The confirmation lists the transmitters it will stop, and the network drops with them. Press `s` again to bring them back.
 
-Profile changes take effect at the next connection; the current one is never dropped.
+Profile changes take effect at the next connection; only silent mode drops the current one.

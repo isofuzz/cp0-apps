@@ -7,9 +7,9 @@ deploy to the Cardputer with one button. It runs only on 127.0.0.1, so what you
 type stays on your machine and your own infra (Gitea + the device); nothing goes
 to a cloud model. The same files are editable on the device itself (/notes).
 
-    python3 apps/agents/portal/serve.py            # opens http://127.0.0.1:8787
-    python3 apps/agents/portal/serve.py --port N   # a different port
-    python3 apps/agents/portal/serve.py --no-open  # don't open a browser
+    python3 apps/agent/portal/serve.py            # opens http://127.0.0.1:8787
+    python3 apps/agent/portal/serve.py --port N   # a different port
+    python3 apps/agent/portal/serve.py --no-open  # don't open a browser
 
 Save writes the file in the app checkout (apps/). Your notes go there too
 (agents/APPEND_USER.md) unless AGENT_USER_NOTES / CP0_AGENT_USER_NOTES names
@@ -63,13 +63,13 @@ def registry():
     id -> {label, rel (path under the repo), path (absolute), hint}. The id is
     the only thing a request may name, so arbitrary paths can never be written."""
     files = [
-        ("mynotes", "My notes", "agents/APPEND_USER.md",
+        ("mynotes", "My notes", "agent/APPEND_USER.md",
          "Your own thoughts, added to the agent's brain every turn. Plain language: "
          "who you are, how you want it to talk to you, standing preferences, facts to "
          "remember. Loaded after the built-in prompt, so your notes win on conflicts."),
-        ("system", "System prompt", "agents/APPEND_SYSTEM.md",
+        ("system", "System prompt", "agent/APPEND_SYSTEM.md",
          "The engineered brain (how the agent behaves). Edit with care."),
-        ("device", "Device notes", "agents/AGENTS.md",
+        ("device", "Device notes", "agent/AGENTS.md",
          "What the Cardputer is and its limits. Becomes ~/AGENTS.md on the device."),
     ]
     out = {}
@@ -177,7 +177,7 @@ def deploy():
             if r.returncode != 0:
                 return False, "\n".join(log)
         r = subprocess.run(
-            ["ssh", DEVICE, "cd ~/apps && git pull --ff-only && python3 ~/apps/agents/cp0-skill deploy"],
+            ["ssh", DEVICE, "cd ~/apps && git pull --ff-only && python3 ~/apps/agent/cp0-skill deploy"],
             capture_output=True, text=True, timeout=120)
         log.append("device: " + ("ok" if r.returncode == 0 else "FAILED"))
         tail = (r.stdout + r.stderr).strip().splitlines()[-3:]

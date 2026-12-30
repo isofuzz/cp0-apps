@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 # cp0-lanscan: headless JSON CLI for the lanscan app (the cp0 CLI convention).
-# Installs as a symlink: ln -sf ~/apps/scan/cp0-lanscan ~/.local/bin/cp0-scan
-exec python3 "$HOME/apps/scan/cli.py" "$@"
+# Installs as a symlink: ln -sf ~/apps/lanscan/cp0-lanscan ~/.local/bin/cp0-lanscan
+exec python3 "$HOME/apps/lanscan/cli.py" "$@"

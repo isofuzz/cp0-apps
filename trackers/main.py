@@ -11,6 +11,7 @@ It never connects to, pairs with or sends anything to a device. Without BlueZ
 
   space    start a sweep (idle)        enter  list / detail
   up/down  pick                         m      mark a device as yours
+  l        find it (on a device): warmer / colder meter and beep
   v        raw data                     ?      help        esc  back / quit
   t        tyre sensors on/off (during a sweep; needs the RTL-SDR dongle)
 
@@ -27,10 +28,12 @@ Preview on a computer:
 """
 import os
 import sys
+import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # find trackers.py
 
 import cp0
+import cp0widgets as w
 import trackers as T
 
 ABOUT = (
@@ -71,6 +74,12 @@ ABOUT = (
     "some packets, and a sensor only speaks about once a minute while the "
     "car moves. While it is on, no other app can use the dongle; turning it "
     "off or stopping the sweep gives it back.\n\n"
+    "Finding it: open a device and press l. The number and the beep rise as you "
+    "get closer. Move slowly, and hold the Zero against each pocket and seam in "
+    "turn: a tag in your bag reads far stronger when you touch the right spot.\n\n"
+    "Tags change their Bluetooth address to stay anonymous. When a tag goes quiet "
+    "and one new tag of the same type appears in its place, they are counted as "
+    "the same one.\n\n"
     "It is passive: it never connects to or pairs with anything.\n\n"
     "Use it on your own devices and to check yourself. Do not use it to hunt "
     "for other people's belongings.")
@@ -87,10 +96,13 @@ KEYS = {
              ("m", "mark it as yours, or not"),
              ("v", "raw view"),
              ("esc", "back to the sweep")],
-    "detail": [("up/down", "scroll"),
+    "detail": [("l", "find it (signal meter)"),
+               ("up/down", "scroll"),
                ("m", "mark it as yours, or not"),
                ("v", "raw view"),
                ("esc", "back to the list")],
+    "find": [("b", "beep on or off"),
+             ("esc", "back to the device")],
 }
 
 LEVEL_COLOR = {"following": cp0.BAD, "watch": cp0.WARN, "passing": cp0.MID}
@@ -220,6 +232,8 @@ def draw_detail(app, d, top, need_move=True):
     app.text(8, 26, _fit(app, d["label"], cp0.W - 16, 15, True), size=15, bold=True)
     tyre = d.get("src") == "tpms"
     sub = d["address"] + ("  " + d["vendor"] if d["vendor"] else "")
+    if d.get("was"):
+        sub = "%s  changed address %dx" % (d["address"], len(d["was"]))
     if tyre:
         sub = "%s  id %s" % (d["model"], d["id"])
     app.text(8, 45, _fit(app, sub, cp0.W - 16, 11), size=11, color=cp0.MID)
@@ -251,8 +265,37 @@ def draw_detail(app, d, top, need_move=True):
         if top + i < len(lines):
             app.text(8, 121 + i * 13, lines[top + i], size=11)
     pos = " %d/%d" % (min(top + rows, len(lines)), len(lines)) if len(lines) > rows else ""
-    app.hint("up/dn scroll%s · m mine · esc back" % pos)
+    app.hint(("" if tyre else "l find it · ") + "up/dn%s · m mine · esc" % pos)
     return len(lines)
+
+
+def draw_find(app, d, sig, beep):
+    """Walk to it: one big number, a warmer/colder word, a meter and a trace."""
+    app.clear()
+    app.title("find it", right=_fit(app, d["label"] if d else "", 200, 12))
+    if sig is None or sig["age"] > 20:
+        app.text(0, 58, "--", size=34, bold=True, align="center", width=cp0.W)
+        app.text(0, 104, "lost it: go back to where it was last strong", size=12, color=cp0.MID,
+                 align="center", width=cp0.W)
+        app.hint("b %s · esc back" % ("quiet" if beep else "beep"))
+        return
+    old = "%ds ago" % sig["age"] if sig["age"] >= 6 else "signal"
+    w.big_number(app, 12, 28, "%d" % round(sig["rssi"]), unit="dBm", label=old)
+    word = sig["trend"].upper()
+    x = cp0.W - 14 - app.text_width(word, 20, True)
+    if word == "WARMER":
+        app.rect(x - 4, 31, cp0.W - 10 - x + 4, 24, fill=cp0.WHITE)
+    app.text(x, 30, word, size=20, bold=True, color={"WARMER": cp0.BLACK, "COLDER": cp0.WHITE}.get(
+        word, cp0.MID))
+    app.text(8, 60, "best %d" % round(sig["best"]), size=11, color=cp0.MID, align="right",
+             width=cp0.W - 22)
+    w.meter(app, 12, 88, cp0.W - 24, T.meter_frac(sig["rssi"]), h=11)
+    if len(sig["hist"]) >= 2:
+        w.sparkline(app, sig["hist"], 12, 104, cp0.W - 24, 20, color=cp0.MID)
+    tip = ("very close: check seams, pockets, linings" if sig["rssi"] >= -50 else
+           "move slowly, a few seconds per spot")
+    app.text(0, 131, tip, size=11, color=cp0.MID, align="center", width=cp0.W)
+    app.hint("b %s · esc back" % ("quiet" if beep else "beep"))
 
 
 # ---------------------------------------------------------------- main loop
@@ -262,13 +305,18 @@ def main():
     screen, sel, top, detail_addr = "idle", 0, 0, None
     detail_max = 0
     alerted = set()
+    beep, next_beep = True, 0.0                      # the finder's beep
     try:
         while app.running:
             app.esc_quits = (screen == "idle")
             now = fd.now()
             rows = fd.report() if screen != "idle" else []
             fol = [d for d in rows if d["level"] == "following"]
+            if detail_addr:
+                detail_addr = fd.current(detail_addr)   # it may have changed address
             for d in fol if fd.live else ():        # beep only for live data
+                if alerted.intersection(d.get("was") or ()):
+                    alerted.add(d["address"])       # the same tag, already announced
                 if d["address"] not in alerted:
                     alerted.add(d["address"])
                     cp0.tone(1760, 140)
@@ -327,8 +375,15 @@ def main():
                         cur = fd.get(detail_addr, now)
                         if cur:
                             fd.mark_mine(detail_addr, not cur["mine"])
+                    elif n == "l" and not str(detail_addr).startswith("tpms:"):
+                        screen = "find"
                     elif n in ("esc", "del"):
                         screen = "list"
+                elif screen == "find":
+                    if n == "b":
+                        beep = not beep
+                    elif n in ("esc", "del"):
+                        screen = "detail"
 
             if screen == "idle":
                 draw_idle(app, T.real_allowed())
@@ -336,6 +391,13 @@ def main():
                 draw_scanning(app, fd, rows, now)
             elif screen == "list":
                 draw_list(app, fd, rows, sel, now)
+            elif screen == "find":
+                sig = fd.signal(detail_addr)
+                draw_find(app, fd.get(detail_addr, now), sig, beep)
+                if beep and fd.live and sig and sig["age"] <= 6 and time.time() >= next_beep:
+                    frac = T.meter_frac(sig["rssi"])
+                    cp0.tone(freq=int(300 + 1400 * frac), ms=50, volume=0.3)
+                    next_beep = time.time() + 1.1 - 0.9 * frac
             else:
                 n_lines = draw_detail(app, fd.get(detail_addr, now), top, fd.sweep.need_move)
                 detail_max = max(0, n_lines - 2)        # draw_detail shows 2 rows

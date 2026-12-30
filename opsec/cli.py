@@ -195,9 +195,10 @@ def _selftest():
         store = O.Store(os.path.join(tmpdir, "state.json"))
         o = O.Opsec(ex, store)
         checks0 = {c["id"]: c for c in o.run_audit()}
-        ck("audit: 7 checks", len(checks0) == 7)
+        ck("audit: 11 checks", len(checks0) == 11)
         want = {"bt": "LEAK", "scanrand": "OK", "profiles": "LEAK", "mdns": "LEAK",
-                "listen": "INFO", "mesh": "INFO", "hostname": "INFO"}
+                "listen": "INFO", "mesh": "INFO", "hostname": "INFO", "boot": "CHECK",
+                "taken": "INFO", "ai": "INFO", "radio": "INFO"}
         ck("audit: sample verdicts %s" % want, {k: v["verdict"] for k, v in checks0.items()} == want)
         ck("audit: 3 leaks", O.leaks(o.checks) == 3)
         ck("audit: ethernet profile ignored, 3 wifi", len(o.snap["wifi"]) == 3)
@@ -332,6 +333,105 @@ def _selftest():
             ck("state: malformed travel/history ignored",
                s7.travel is None and s7.data["history"] == [] and s7.err)
 
+        # ---- boot files: remember, notice, vouch again
+        ck("boot: sha256sum + link lines parsed, junk ignored", O.parse_manifest(
+            "%s  /etc/a b\nlink:../x  /etc/l\nfind: nope\n\\%s  /etc/n\n" % ("a" * 64, "b" * 64))
+            == {"/etc/a b": "a" * 64, "/etc/l": "link:../x", "/etc/n": "b" * 64})
+        ck("boot: diff names changed, new and gone",
+           O.manifest_diff({"/a": "1", "/b": "1", "/c": "1"}, {"/a": "1", "/b": "2", "/d": "1"})
+           == [("changed", "/b"), ("gone", "/c"), ("new", "/d")])
+
+        def byid(op):
+            return {c["id"]: c for c in op.run_audit()}
+        exb = O.FakeExec()
+        ob = O.Opsec(exb, O.Store(None))
+        cb = byid(ob)["boot"]
+        ck("boot: an edited login file is a CHECK that names it",
+           cb["verdict"] == "CHECK" and "changed /etc/pam.d/sudo" in cb["items"])
+        ck("boot: a scan alone never re-remembers", byid(ob)["boot"]["verdict"] == "CHECK")
+        ck("boot: vouching saves it and the next audit is OK",
+           all(r["ok"] for r in ob.apply_fix(cb["fixes"][0])) and byid(ob)["boot"]["verdict"] == "OK")
+        ck("boot: the history keeps digests, not the file list",
+           "files" not in ob.store.data["history"][-1])
+        stale = O.ch_boot(None, {"/other": "1"})
+        ck("boot: won't vouch for files it didn't just read",
+           not O.apply_one(exb, stale)["ok"] and byid(ob)["boot"]["verdict"] == "OK")
+        exb.world["boot"]["/etc/ld.so.preload"] = "d" * 64
+        ck("boot: a new file is noticed", "new /etc/ld.so.preload" in byid(ob)["boot"]["items"])
+        exb.world["boot_base"] = None
+        ck("boot: first run offers to remember, no alarm", byid(ob)["boot"]["verdict"] == "INFO"
+           and byid(ob)["boot"]["fixes"])
+        with tempfile.TemporaryDirectory() as td8:
+            keep8, O.BOOT_PATH = O.BOOT_PATH, os.path.join(td8, "o", "boot.json")
+            rx = O.RealExec()
+            ck("boot: real store round trip, private file",
+               rx.load_boot() is None and rx.save_boot({"at": "x", "files": {"/a": "1"}}) == ""
+               and rx.load_boot()["files"] == {"/a": "1"}
+               and os.stat(O.BOOT_PATH).st_mode & 0o777 == 0o600)
+            O.BOOT_PATH = keep8
+
+        # ---- if taken: the lock's own words (doodad-lock status)
+        def taken(line):
+            wt = O.sample_world()
+            wt["lock"] = line
+            return byid(O.Opsec(O.FakeExec(wt), O.Store(None)))["taken"]
+        ck("taken: open folders are info", taken("secret=pin unlocked=1 open=1 pin=set\n")["verdict"] == "INFO")
+        ck("taken: sealed folders are ok",
+           taken("secret=passphrase unlocked=0 open=0 pin=off window=0\n")["summary"] == "sealed")
+        ck("taken: no passphrase is a leak", taken("secret=password unlocked=1 open=0 pin=none\n")["verdict"] == "LEAK")
+        ck("taken: no doodad-lock is info, not a claim", taken("")["summary"] == "no folder lock")
+        ck("taken: an open agent window is said",
+           any("90 more min" in i for i in taken("secret=pin unlocked=0 open=1 pin=set window=5400\n")["items"]))
+
+        # ---- silent mode
+        ck("rfkill: any live wlan counts, hard block is off",
+           O.parse_rfkill("wlan blocked unblocked\nwlan unblocked unblocked\nbluetooth unblocked blocked\n")
+           == {"wifi": "on", "bluetooth": "off"})
+        with tempfile.TemporaryDirectory() as td9:
+            ex9 = O.FakeExec()
+            o9 = O.Opsec(ex9, O.Store(os.path.join(td9, "state.json")))
+            o9.run_audit()
+            b9 = O.world_values(ex9.world)
+            r9 = o9.silent()
+            w9 = ex9.world
+            ck("silent: every transmitter off", all(r["ok"] for r in r9)
+               and w9["radios"] == {"wifi": "off", "bluetooth": "off"}
+               and w9["units"][O.MESH_SVC]["active"] == "inactive")
+            ck("silent: the wi-fi watchdog is stopped before the radio",
+               ex9.writes.index(("systemctl", "stop", O.NET_TIMER))
+               < ex9.writes.index(("nmcli", "radio", "wifi", "off")))
+            ck("silent: nothing is disabled, so a reboot recovers",
+               not any(x[:2] in (("systemctl", "disable"), ("systemctl", "mask")) for x in ex9.writes))
+            ck("silent: audit says silent", byid(o9)["radio"]["summary"] == "silent")
+            w9["radios"]["wifi"] = "on"
+            ck("silent: a radio that came back is a CHECK", byid(o9)["radio"]["verdict"] == "CHECK")
+            n9 = len(ex9.writes)
+            o9b = O.Opsec(ex9, O.Store(o9.store.path))      # the app was closed in between
+            ck("silent: survives closing the app", o9b.silent_on)
+            ck("silent: s again restores every original value",
+               all(r["ok"] for r in o9b.unsilent()) and O.world_values(ex9.world) == b9)
+            ck("silent: wi-fi comes back before its watchdog",
+               ex9.writes.index(("nmcli", "radio", "wifi", "on"), n9)
+               < ex9.writes.index(("systemctl", "start", O.NET_TIMER), n9))
+            o9.store.data["silent"] = None
+            o9.run_audit()
+            ck("silent + travel: independent, both undone",
+               all(r["ok"] for r in o9.travel()) and all(r["ok"] for r in o9.silent())
+               and all(r["ok"] for r in o9.home()) and o9.silent_on
+               and all(r["ok"] for r in o9.unsilent()) and O.world_values(ex9.world) == b9)
+            off9 = O.sample_world()
+            off9["radios"] = {"wifi": "off", "bluetooth": "on"}
+            o9c = O.Opsec(O.FakeExec(off9), O.Store(None))
+            o9c.silent()
+            o9c.unsilent()
+            ck("silent: a radio that was off stays off afterwards",
+               o9c.ex.world["radios"] == {"wifi": "off", "bluetooth": "on"})
+            ck("fixes: no fix or travel change ever turns a radio off",
+               not any(c["kind"] == "radio" for k in o9.run_audit() for f in k["fixes"] for c in f["changes"])
+               and not any(c["kind"] == "radio" for c in o9.plan_travel()))
+            ck("power off: goes through the sudo seam", o9.power_off() == "" and w9["power"] == "off")
+            ck("fake: silent mode used only known commands", not (ex9.unknown or exb.unknown))
+
         # BT absent: no crash, OK
         world = O.sample_world()
         world["bt"]["present"] = False
@@ -392,20 +492,22 @@ def main():
             o = O.Opsec()
             checks = o.run_audit()
             n = O.leaks(checks)
-            rank = {O.LEAK: 0, O.INFO: 1, O.OK: 2}
-            checks = sorted(checks, key=lambda c: rank.get(c["verdict"], 3))
-            d = {"ok": True, "mode": O.mode(), "leaks": n, "travel": o.travel_on,
-                 "summary": "%s; travel mode %s" % (("%d leak%s" % (n, "" if n == 1 else "s"))
-                                                   if n else "no leaks",
-                                                   "on" if o.travel_on else "off"),
+            m = O.to_check(checks)
+            checks = O.worst_first(checks)
+            d = {"ok": True, "mode": O.mode(), "leaks": n, "to_check": m, "travel": o.travel_on,
+                 "silent": o.silent_on,
+                 "summary": "%s%s; travel mode %s" % (("%d leak%s" % (n, "" if n == 1 else "s"))
+                                                     if n else "no leaks",
+                                                     ", %d to check" % m if m else "",
+                                                     "on" if o.travel_on else "off"),
                  "checks": ["%s %s: %s" % (c["verdict"], c["title"], c["summary"]) for c in checks],
                  "leak_why": ["%s: %s" % (c["title"], c["why"]) for c in checks
-                              if c["verdict"] == O.LEAK]}
+                              if c["verdict"] in (O.LEAK, O.CHECK)]}
         elif cmd == "audit":
             o = O.Opsec()
             checks = o.run_audit()
             d = {"ok": True, "mode": O.mode(), "leaks": O.leaks(checks),
-                 "travel": o.travel_on, "checks": checks,
+                 "travel": o.travel_on, "silent": o.silent_on, "checks": checks,
                  "travel_plan": [O.describe(c) for c in o.plan_travel()],
                  "hidden": O.hidden_ssids(o.snap)}
         elif cmd == "selftest":

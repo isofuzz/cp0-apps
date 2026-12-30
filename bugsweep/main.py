@@ -8,6 +8,8 @@ suspects; pick one and walk it down with the locate meter.
   idle      z/c pick a preset, b baseline, s sweep room, baseline age shown
   sweeping  progress + the live spectrum of the pass
   results   CLEAR / SUSPECT / ALERT and the suspects (freq, +dB, band hint)
+  watch     w: sweep again and again and add the passes up, for bugs that
+            only send now and then; enter locates, esc shows the results
   locate    enter on a suspect: big level, warmer/colder, rising beep
   ultra     u: listen for ultrasonic beacon tones (16-23.5 kHz) with the mic;
             l the hit log, i ignore a pitch, m mute
@@ -45,12 +47,17 @@ ABOUT = (
     "SUSPECT: something is louder here. ALERT: a carrier 20+ dB over the baseline "
     "in a band bugs use; it beeps. Without a baseline it only lists strong carriers "
     "outside broadcast bands -- weaker evidence, never ALERT.\n\n"
+    "Watch: press w and leave it running. It sweeps over and over and keeps every "
+    "suspect it catches, with how many passes heard it: steady, bursts or once. "
+    "That finds bugs that record and then send in short bursts, which a single "
+    "sweep usually misses. Each pass listens to a band only briefly, so give it "
+    "half an hour, and make some noise: some bugs only send when they hear you.\n\n"
     "Sweep twice: a real bug is there every time (seen 2/2); weather sensors, key "
     "fobs and phones come and go.\n\n"
     "Limits: the dongle hears about 0.5-1766 MHz; the sweeps cover 24-1766 MHz "
     "(the kit antenna hears almost nothing lower, and bugs sit higher). It can't hear 2.4/5.8 GHz Wi-Fi "
     "cameras (use findcam), wired bugs, recorders that don't transmit, or a bug that "
-    "is off or only bursts. Your own phone shows up on the cell uplink: put it "
+    "is off. One that rarely sends can still slip past a watch. Your own phone shows up on the cell uplink: put it "
     "away, or switch it to airplane mode.\n\n"
     "It only listens (rtl_power and rtl_sdr are receive-only). Only one app can "
     "hold the dongle: if sdr or another app has it, bugsweep says who and waits. "
@@ -82,11 +89,14 @@ ULTRA_ABOUT = (
 KEYS = {
     "idle": [("left/right", "pick a preset"), ("u", "ultrasonic check"),
              ("r", "last results (once you have some)"), ("v", "the rtl_power commands"),
-             ("b", "take the baseline, outside the room"), ("s", "sweep the room")],
+             ("b", "take the baseline, outside the room"), ("s", "sweep the room"),
+             ("w", "watch: keep sweeping, to catch bursts")],
     "sweeping": [("b/s", "retry (after an error)"), ("v", "the rtl_power commands"),
                  ("esc", "cancel")],
     "results": [("up/down", "pick a suspect"), ("enter", "locate it"), ("s", "sweep again"),
-                ("b", "retake the baseline"), ("m", "mute or unmute the beeps")],
+                ("w", "watch: keep sweeping"), ("b", "retake the baseline"), ("m", "mute or unmute the beeps")],
+    "watch": [("up/down", "pick a suspect"), ("enter", "locate it (pauses the watch)"),
+              ("m", "mute or unmute the beeps"), ("esc", "stop, show the results")],
     "locate": [("g", "next gain (or retry)"), ("m", "mute or unmute the beep")],
 }
 ULTRA_KEYS = {
@@ -132,15 +142,14 @@ def draw_idle(app, preset, flash, have_results):
     else:
         line, col = "baseline %s" % B.fmt_age(time.time() - bl["t"]), WHITE
     app.text(0, 66, trunc(app, line, W - 16, 12), size=12, color=col, align="center", width=W)
-    app.text(24, 85, "b", size=15, bold=True)
-    app.text(40, 87, "baseline (outside)", size=12, color=MID)
-    app.text(184, 85, "s", size=15, bold=True)
-    app.text(200, 87, "sweep room", size=12, color=MID)
+    for x, key, what in ((16, "b", "baseline"), (118, "s", "sweep room"), (232, "w", "watch")):
+        app.text(x, 85, key, size=15, bold=True)
+        app.text(x + 16, 87, what, size=12, color=MID)
     y = 110
     for ln in app.wrap(B.HONESTY, W - 16, 11)[:3]:
         app.text(0, y, ln, size=11, color=DIM, align="center", width=W)
         y += 13
-    app.hint("u ultrasonic · z c preset · %sv cmds" % ("r results · " if have_results else ""))
+    app.hint("u ultrasonic · z c preset · %s" % ("r results" if have_results else "v cmds"))
     app.show()
 
 
@@ -234,8 +243,51 @@ def draw_results(app, res, sel, muted):
         left = "%s %8s %4s" % (mark, B.fmt_mhz(x["f"]), amt)
         rows.append((left, trunc(app, x["label"], 150, 11), DIM if x["known"] else MID))
     app.list(rows, min(sel, len(rows) - 1), y=71, bottom=H - 19, row_h=16, size=13)
-    app.hint("enter locate · s again · b base · m %s" % ("unmute" if muted else "mute"))
+    app.hint("enter locate · s again · w watch · m %s" % ("unmute" if muted else "mute"))
     app.show()
+
+
+def draw_watch(app, wt, st, sel, muted):
+    """The watch: the running tally, with this pass as a thin bar at the top."""
+    app.clear()
+    app.title("bugsweep", right="watching %s · pass %d" % (
+        clock(time.time() - wt.t0), wt.passes + 1))
+    app.rect(8, 24, W - 16, 3, fill=DIM)
+    app.rect(8, 24, max(1, int((W - 16) * st["frac"])), 3, fill=WHITE)
+    r = wt.result()
+    level_badge(app, 12, 30, r["level"], size=18)
+    flagged = [s for s in wt.found if not s["known"]]
+    app.text(8, 31, "%d suspect%s" % (len(flagged), "" if len(flagged) == 1 else "s") if flagged
+             else "nothing yet" if wt.passes else "first pass…", size=12, align="right", width=W - 16)
+    line = st["band"] or "…"
+    if wt.found:                                    # the picked one, in full
+        x = wt.found[min(sel, len(wt.found) - 1)]
+        line = "%s · %s" % (x["label"], "+%d dB" % round(x["excess"]) if x["excess"] is not None
+                            else "%d dB" % round(x["snr"]))
+    app.text(8, 45, trunc(app, line, 200, 11), size=11, color=MID, align="right", width=W - 16)
+    if not wt.found:
+        y = 76
+        for ln in app.wrap("Leave it running and make some noise: a bug that sends in "
+                           "bursts shows up in a later pass.", W - 24, 12)[:4]:
+            app.text(0, y, ln, size=12, color=MID, align="center", width=W)
+            y += 15
+        app.hint("m %s · esc stop" % ("unmute" if muted else "mute"))
+        app.show()
+        return
+    rows = []
+    for x in wt.found:
+        left = "%s %8s  %s" % ("!" if x["level"] == "ALERT" else " ", B.fmt_mhz(x["f"]),
+                               trunc(app, x["label"], 118, 13))
+        heard = "%d/%d %s" % (x["seen"], x["sweeps"], B.pattern(x))
+        rows.append((left, heard.strip(), DIM if x["known"] else MID))
+    app.list(rows, min(sel, len(rows) - 1), y=61, bottom=H - 19, row_h=18, size=13)
+    app.hint("enter locate · m %s · esc stop" % ("unmute" if muted else "mute"))
+    app.show()
+
+
+def clock(sec):
+    return "%d:%02d" % (sec // 60, sec % 60) if sec < 3600 else \
+        "%dh%02d" % (sec // 3600, sec % 3600 // 60)
 
 
 def draw_locate(app, s, m, trend, gain, err, busy=None):
@@ -409,6 +461,7 @@ def main():
     preset = B.PRESET_ORDER[pi]
     sweeper = loc = None
     res, sel, muted, flash = None, 0, False, ""
+    watch = None                    # the Watcher; kept after a stop so w can resume it
     trend = B.Trend()
     seen = {}                       # preset -> [freqs of earlier room sweeps]
     alert_beeps, next_beep = 0, 0.0
@@ -440,6 +493,22 @@ def main():
         flash = ""
         sweeper = B.Sweeper(preset, kind).start()
         screen = "sweeping"
+
+    def start_watch():
+        """A new watch, or carry on the one whose results are on screen."""
+        nonlocal watch, screen, sel, flash
+        if not (watch and res and res["suspects"] is watch.found):
+            watch, sel = B.Watcher(preset, B.load_baseline(preset)), 0
+        flash, screen = "", "watch"
+        watch.start()
+
+    def end_watch():
+        nonlocal res, screen
+        watch.stop()
+        if watch.passes:
+            res, screen = watch.result(), "results"
+        else:
+            screen = "idle"
 
     def stop_loc():
         nonlocal loc
@@ -492,6 +561,9 @@ def main():
                         start_sweep("baseline")
                     elif k.name == "s":
                         start_sweep("room")
+                    elif k.name == "w":
+                        res = None if watch and res and res["suspects"] is watch.found else res
+                        start_watch()
                     elif k.name == "u":
                         ul = U.Listener().start()
                         uflash, screen = 0.0, "ultra"
@@ -508,6 +580,22 @@ def main():
                         start_sweep("baseline" if k.name == "b" else "room")
                     elif k.name == "v":
                         show_cmds(app, preset, sweeper)
+                elif screen == "watch":
+                    n = len(watch.found)
+                    if k.name == "up":
+                        sel = max(0, sel - 1)
+                    elif k.name == "down":
+                        sel = min(max(0, n - 1), sel + 1)
+                    elif k.name == "m":
+                        muted, alert_beeps = not muted, 0
+                    elif k.name == "enter" and n:
+                        end_watch()
+                        s = res["suspects"][min(sel, n - 1)]
+                        trend.reset()
+                        loc = B.Locator(s["f"], max(25e3, min(200e3, s["width"]))).start()
+                        screen = "locate"
+                    elif k.name == "esc":
+                        end_watch()
                 elif screen == "results":
                     n = len(res["suspects"])
                     if k.name == "up":
@@ -520,6 +608,9 @@ def main():
                     elif k.name == "s":
                         preset = res["preset"]
                         start_sweep("room")
+                    elif k.name == "w":
+                        preset = res["preset"]
+                        start_watch()
                     elif k.name == "b":
                         preset = res["preset"]
                         start_sweep("baseline")
@@ -607,6 +698,29 @@ def main():
                     screen, need = "idle", True
                     continue
                 draw_sweep(app, st)
+            elif screen == "watch":
+                st = watch.sweeper.status()
+                if st["state"] == "done":
+                    pick = watch.found[sel]["f"] if sel < len(watch.found) else 0
+                    fresh = watch.add(watch.sweeper.result)
+                    seen.setdefault(watch.preset, []).append(
+                        [x["f"] for x in watch.found if x["hits"][-1] == watch.passes])
+                    sel = next((i for i, x in enumerate(watch.found)
+                                if pick and x["f_lo"] <= pick <= x["f_hi"]), 0)
+                    if any(x["level"] == "ALERT" for x in fresh) and not muted:
+                        alert_beeps, next_beep = 3, now
+                    watch.start()
+                    continue
+                if st["state"] == "error":          # the sweep screen explains it
+                    sweeper, watch.sweeper, screen = watch.sweeper, None, "sweeping"
+                    if watch.passes:
+                        res = watch.result()
+                    continue
+                if alert_beeps and now >= next_beep and not muted:
+                    cp0.tone(freq=1040, ms=90, volume=0.4)
+                    alert_beeps -= 1
+                    next_beep = now + 0.35
+                draw_watch(app, watch, st, sel, muted)
             elif screen == "results":
                 if alert_beeps and now >= next_beep and not muted:
                     cp0.tone(freq=1040, ms=90, volume=0.4)
@@ -631,6 +745,8 @@ def main():
     finally:
         if sweeper:
             sweeper.cancel()
+        if watch:
+            watch.stop()
         stop_loc()
         stop_ul()
         B.sdr_release_all()         # never leave the dongle claimed (atexit too)

@@ -293,6 +293,52 @@ def cmd_selftest():
             body = f.read()
         check("nomap rows filtered, header kept", "02:00:00:00:00:c1" in body
               and "02:00:00:00:00:c2" not in body and body.startswith("WigleWifi"), body[:80])
+        # an upload doesn't lead home. A straight drive north, one network per 100 m,
+        # plus a thing in your pocket heard all the way, and a row with no fix
+        lat0, lon0 = 10.0, 20.0
+
+        def drive(name, start=0.0, n=60):
+            rows = ["02:00:00:00:01:%02x,net%d,[ESS],2026-12-20 10:00:00,1,-60,%.6f,%.6f,0,5,WIFI"
+                    % (i, i, lat0 + (start + i * 100) / 111320.0, lon0) for i in range(n)]
+            rows += ["02:00:00:00:02:01,\"my, watch\",[LE],2026-12-20 10:00:00,0,-40,%.6f,%.6f,0,5,BLE"
+                     % (lat0 + m / 111320.0, lon0) for m in (start, 3000)]
+            rows.append("02:00:00:00:02:02,nofix,[ESS],2026-12-20 10:00:00,1,-60,,,0,5,WIFI")
+            rows.append("02:00:00:00:01:%02x,net%d,[ESS],2026-12-20 10:00:00,1,-60,%.6f,%.6f,0,5,WIFI"
+                        % (n - 1, n - 1, lat0 + (start + (n - 1) * 100) / 111320.0, lon0))
+            with open(os.path.join(WD.data_dir(), name + ".csv"), "w") as f:
+                f.write("WigleWifi-1.4,x\nMAC,SSID\n" + "\n".join(rows) + "\n")
+
+        def kept_m(sp):
+            return [(float(WD._csv_split(x)[6]) - lat0) * 111320.0 for x in sp["lines"][2:]]
+        loc, WD.cp0.location = WD.cp0.location, lambda *a: None
+        try:
+            drive("homeward")
+            sp = WD.home_split("homeward")
+            km = kept_m(sp)
+            check("home: nothing kept near the start or the end",
+                  km and min(km) >= 230 and max(km) <= 5900 - 230, (min(km), max(km)))
+            check("home: the middle of the run is kept", len(km) >= 45 and sp["kept"] == len(km), len(km))
+            text = "\n".join(sp["lines"])
+            check("home: what you carry and rows with no position go too",
+                  "my, watch" not in text and "nofix" not in text)
+            check("home: header kept", sp["lines"][0].startswith("WigleWifi") and not sp["home"])
+            check("home: the hole is the same every time", WD.home_split("homeward")["lines"] == sp["lines"])
+            drive("homeward2", start=60.0)
+            z = json.load(open(os.path.join(WD.data_dir(), ".home-zones.json")))
+            WD.home_split("homeward2")
+            check("home: a start a few doors down reuses the hole",
+                  json.load(open(os.path.join(WD.data_dir(), ".home-zones.json"))) == z and len(z) == 2, len(z))
+            check("home: the hole isn't centred on the house",
+                  all(50 <= WD.haversine(a, b, *WD._zone(a, b, 400.0)) <= 165 for a, b, _, _ in z))
+            WD.cp0.location = lambda *a: {"lat": lat0 + 3000 / 111320.0, "lon": lon0, "alt": None}
+            check("home: driving past home leaves a gap there too",
+                  all(abs(m - 3000) >= 230 for m in kept_m(WD.home_split("homeward"))))
+            drive("nearby", n=3)
+            check("home: a run that never leaves home sends nothing",
+                  WD.wigle_upload("nearby")[0] is False)
+            check("home: everything is still there if asked for", WD.wigle_upload("nearby", hide_home=False)[0])
+        finally:
+            WD.cp0.location = loc
         gps.stop()
         hist.close()
         hist2.close()

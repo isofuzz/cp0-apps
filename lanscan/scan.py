@@ -14,7 +14,10 @@ The real work shells out to standard nettools, never imported:
     (`sudo -n nmap -sS`) when passwordless sudo allows nmap, else a TCP connect
     scan (`nmap -sT`, full handshakes, logged by the services). scan_kind()
     says which, so the screens can label it honestly.
-Tools are run straight from PATH; if they are not installed but the Kali
+  * one host on request (the CLI's `ports`): `naabu -host <host> -tp N`, the
+    top 100, 1000 or all ports of a single host you name. naabu_ports().
+Tools are run straight from PATH (or ~/.local/bin, where user-installed ones
+such as naabu live); if they are not installed but the Kali
 container is, the same tool runs inside it via `gh0st kali -- <tool> ...`. A
 missing tool returns an empty scan rather than crashing.
 
@@ -26,13 +29,16 @@ FAKE / CP0_REAL gate (same pattern as flasher.py / camera.py):
 Importing or previewing never needs a network or any nettool installed.
 
 Only scan a network you own or are allowed to test. The copy in main.py repeats
-this; nothing here reaches past the local network.
+this; the census never reaches past the local network, and `ports` scans only
+the one host you name.
 """
+import json
 import os
 import re
 import shutil
 import socket
 import subprocess
+import time
 import sys  # noqa: F401  (kept for parity with the sibling apps' __main__ path dance)
 
 try:
@@ -57,6 +63,9 @@ FAKE_SUBNET = "192.168.1.0/24"
 # Timeouts (seconds) for the real subprocess calls.
 DISCOVER_TIMEOUT = 60
 PORTS_TIMEOUT = 120
+# naabu by port set: the top 100 took 5 s on the device; full is all 65535.
+NAABU_TIMEOUTS = {"100": 90, "1000": 180, "full": 420}
+NAABU_FLAGS = ["-rate", "300", "-c", "20", "-json", "-no-stdin", "-Pn"]
 
 
 # ---------------------------------------------------------------- fake gate
@@ -252,9 +261,21 @@ def mode():
     return "sample" if FAKE else "real"
 
 
+def _exe(tool):
+    """How to run `tool`: its name when PATH has it, its full path when only
+    ~/.local/bin has it (user-installed tools such as naabu; a non-login shell's
+    PATH can miss that folder), else None."""
+    if shutil.which(tool):
+        return tool
+    p = os.path.join(os.path.expanduser("~/.local/bin"), tool)
+    if os.path.isfile(p) and os.access(p, os.X_OK):
+        return p
+    return None
+
+
 def have(tool):
     """True if `tool` is runnable on this box (directly, or via the Kali box)."""
-    return shutil.which(tool) is not None or shutil.which("gh0st") is not None
+    return _exe(tool) is not None or shutil.which("gh0st") is not None
 
 
 def _local_ip():
@@ -325,30 +346,58 @@ def _tool_cmd(tool, args):
     (`gh0st kali -- <tool> ...`). None if neither is available. Root-only tools
     (arp-scan, for MAC/vendor) go through passwordless `sudo -n`; this app is
     unsandboxed, so that elevates."""
-    if shutil.which(tool):
+    exe = _exe(tool)
+    if exe:
         if tool == "arp-scan":
-            return ["sudo", "-n", tool] + args
-        return [tool] + args
+            return ["sudo", "-n", exe] + args
+        return [exe] + args
     if shutil.which("gh0st"):
         return ["gh0st", "kali", "--", tool] + args
     return None
 
 
-def _run(argv, timeout):
+_RUNNING = set()
+
+
+def _run(argv, timeout, cancel=None):
     """Run a tool once, capture text. Returns (rc, stdout, stderr); never raises.
-    rc 127 = tool missing, 124 = timed out."""
+    rc 127 = tool missing, 124 = timed out, 130 = the `cancel` Event was set."""
     if argv is None:
         return 127, "", "tool not found"
+    # cwd /tmp: arp-scan drops root and can't read its vendor files from ~
     try:
-        # cwd /tmp: arp-scan drops root and can't read its vendor files from ~
-        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout, cwd="/tmp")
-        return r.returncode, r.stdout, r.stderr
+        p = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                             stderr=subprocess.PIPE, text=True, errors="replace", cwd="/tmp")
     except FileNotFoundError:
         return 127, "", "tool not found"
-    except subprocess.TimeoutExpired:
-        return 124, "", "timeout"
     except Exception as e:  # noqa: BLE001
         return 1, "", str(e)[:120]
+    _RUNNING.add(p)
+    end = time.monotonic() + timeout
+    try:
+        while True:
+            try:
+                so, se = p.communicate(timeout=0.3)
+                return p.returncode, so, se
+            except subprocess.TimeoutExpired:
+                cancelled = cancel is not None and cancel.is_set()
+                if cancelled or time.monotonic() > end:
+                    p.kill()
+                    so, _ = p.communicate()
+                    return (130, so, "cancelled") if cancelled else (124, so, "timeout")
+    finally:
+        if p.poll() is None:
+            p.kill()
+        _RUNNING.discard(p)
+
+
+def stop_all():
+    """Kill any tool still running, so nothing outlives the app."""
+    for p in list(_RUNNING):
+        try:
+            p.kill()
+        except OSError:
+            pass
 
 
 def _log(raw, argv, out):
@@ -405,6 +454,135 @@ def port_scan(ip, raw=None):
     rc, out, _ = _run(argv, PORTS_TIMEOUT)
     _log(raw, argv, out)
     return parse_nmap_ports(out)
+
+
+# ---------------------------------------------------------------- one host's ports (naabu)
+# The CLI's `ports`: a fast scan of one host you name (an IP or a host name),
+# any host, not only one the census found. Separate from port_scan(), which nmap
+# runs on each device of the local census.
+_LABEL = re.compile(r"^[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?$")     # one DNS label
+
+
+def one_host(target):
+    """The one host to scan: an IP address or a host name, as naabu takes it.
+    ValueError for anything else: nothing, a list, a range or a flag (one
+    host, never many), or characters a name cannot have. Nothing is looked up
+    or contacted here."""
+    t = str(target or "").strip()
+    a_range = re.fullmatch(r"[\d.]+-[\d.]+", t) is not None       # 192.168.1.1-50
+    if not t or t.startswith("-") or re.search(r"[\s,/\\]", t) or a_range:
+        raise ValueError("type one host to scan, an IP or a name, not a list or a range")
+    if re.fullmatch(_IPV4, t) or ":" in t:
+        import ipaddress
+        try:
+            return str(ipaddress.ip_address(t))
+        except ValueError:
+            raise ValueError("that is not a valid IP address") from None
+    labels = t.split(".")
+    if len(t) > 253 or any(not _LABEL.match(lb) for lb in labels):
+        raise ValueError("that is not a valid host name or IP address")
+    return t
+
+
+def parse_naabu(text):
+    """`naabu -json` stdout -> [{port, protocol, tls}] sorted by port, one row per
+    (port, protocol). Only lines that start with '{' count: the banner and
+    logs go to stderr, and a line that is not a good JSON object with a port
+    is skipped."""
+    ports, seen = [], set()
+    for raw in text.splitlines():
+        ln = raw.strip()
+        if not ln.startswith("{"):
+            continue
+        try:
+            obj = json.loads(ln)
+            port = int(obj["port"])
+        except (ValueError, TypeError, KeyError):
+            continue
+        proto = str(obj.get("protocol") or "tcp").lower()
+        if not 0 < port < 65536 or (port, proto) in seen:
+            continue
+        seen.add((port, proto))
+        ports.append({"port": port, "protocol": proto, "tls": bool(obj.get("tls"))})
+    ports.sort(key=lambda p: (p["port"], p["protocol"]))
+    return ports
+
+
+def naabu_args(host, top):
+    """naabu's flags for one scan of `host` over the port set `top` (100, 1000
+    or full), without the binary's name."""
+    return ["-host", host, "-tp", top] + NAABU_FLAGS
+
+
+def naabu_argv(host, top):
+    """argv for one naabu scan, or None when naabu is nowhere to run (see
+    _tool_cmd: PATH or ~/.local/bin, else the Kali container)."""
+    return _tool_cmd("naabu", naabu_args(host, top))
+
+
+_FAKE_NAABU_TIME = "2026-01-01T00:00:00.000000000Z"
+
+
+def _fake_naabu_block(h):
+    """A believable `naabu -json` stdout block for one sample host: one JSON
+    object per open port, fields in naabu's order."""
+    return "\n".join(json.dumps({"ip": h["ip"], "timestamp": _FAKE_NAABU_TIME,
+                                 "port": p["port"], "protocol": "tcp",
+                                 "tls": p["port"] == 443}) for p in h["open"])
+
+
+def naabu_ports(host, top="100", raw=None, cancel=None):
+    """Open ports on one host with naabu -> {host, top, ports, count, error}.
+    `top` is "100" (default), "1000" or "full" (all 65535: slow, give it a
+    long timeout). `ports` is what parse_naabu gives: [{port, protocol, tls}]
+    sorted by port. A host with nothing open, or one that does not answer, is
+    not an error: an empty list and error None. `error` is set only when the
+    scan could not finish (naabu missing, timed out or failed). `raw`, if a
+    list, collects the command and its output for the escape-hatch view.
+    FAKE -> the sample hosts' ports. ValueError for a bad host or top."""
+    if top not in NAABU_TIMEOUTS:
+        raise ValueError("top ports: 100, 1000 or full")
+    host = one_host(host)
+    out = {"host": host, "top": top, "ports": [], "count": 0, "error": None}
+    if FAKE:
+        for h in _FAKE_HOSTS:
+            if h["ip"] == host:
+                block = _fake_naabu_block(h)
+                _log(raw, ["naabu"] + naabu_args(host, top), block)
+                out["ports"] = parse_naabu(block)
+                break
+        out["count"] = len(out["ports"])
+        return out
+    argv = naabu_argv(host, top)
+    if argv is None:
+        out["error"] = "naabu not found"
+        return out
+    rc, so, se = _run(argv, NAABU_TIMEOUTS[top], cancel)
+    _log(raw, argv, so)
+    out["ports"] = parse_naabu(so)
+    out["count"] = len(out["ports"])
+    if rc == 124:
+        out["error"] = "naabu timed out after %d s" % NAABU_TIMEOUTS[top]
+    elif rc == 127:
+        out["error"] = "naabu not found"
+    elif rc != 0 and not out["count"]:
+        last = (se.strip().splitlines() or [""])[-1][:120]
+        out["error"] = "naabu exit %d%s" % (rc, ": " + last if last else "")
+    return out
+
+
+def merge_ports(known, found):
+    """A device's ports ([{port, service}]) plus the ones naabu found, by port.
+    naabu gives no service name, so new ones get the usual name for that port."""
+    out = {p["port"]: dict(p) for p in known}
+    for p in found:
+        if p["port"] not in out:
+            try:
+                svc = socket.getservbyport(p["port"], p.get("protocol") or "tcp")
+            except (OSError, OverflowError):
+                svc = "unknown"
+            out[p["port"]] = {"port": p["port"], "service": svc}
+    return [out[k] for k in sorted(out)]
 
 
 # ---------------------------------------------------------------- full scan

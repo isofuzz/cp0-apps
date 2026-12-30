@@ -1,4 +1,4 @@
 #!/usr/bin/env bash
 # cp0-signals: headless JSON CLI for the signals app (the cp0 CLI convention).
-# Installs as a symlink: ln -sf ~/apps/subghz/cp0-signals ~/.local/bin/cp0-subghz
-exec python3 "$HOME/apps/subghz/cli.py" "$@"
+# Installs as a symlink: ln -sf ~/apps/signals/cp0-signals ~/.local/bin/cp0-signals
+exec python3 "$HOME/apps/signals/cli.py" "$@"

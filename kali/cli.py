@@ -69,6 +69,22 @@ def cmd_selftest():
         ck("build: nothing shelled (no '&&' token)",
            all("&&" not in x for x in argv))
 
+    # user-installed tools run as the user by full path, system ones through sudo
+    which, access = K.shutil.which, K.os.access
+    K.shutil.which = lambda n: "/usr/bin/nmap" if n == "nmap" else None
+    K.os.access = lambda p, m: p == os.path.join(K.USER_BIN, "naabu")
+    ck("run: ~/.local/bin tool without sudo, even when PATH misses it",
+       K.host_argv(["naabu", "-x"]) == [os.path.join(K.USER_BIN, "naabu"), "-x"])
+    ck("run: system tool through sudo", K.host_argv(["nmap", "h"]) == ["sudo", "-n", "nmap", "h"])
+    ck("run: missing tool in the kali container", K.host_argv(["zz"]) == K.KALI_PREFIX + ["zz"])
+    K.shutil.which, K.os.access = which, access
+    for name, ok in (("example.com", True), ("nas.home.arpa", False), ("192.168.1.1", False)):
+        try:
+            K._public_domain(name)
+            ck("subfinder: %s allowed" % name, ok)
+        except ValueError:
+            ck("subfinder: %s refused" % name, not ok)
+
     # sample mode never runs a real tool
     for _, t in K.all_tools():
         out = K.run_tool(t, (t.get("arg") or {}).get("prefill", "x"))

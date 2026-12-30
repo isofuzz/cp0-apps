@@ -11,6 +11,12 @@ The sensor is mounted upside down, so the picamera2 config flips it 180 degrees
 in PIL instead. The viewfinder and the still both use the 1640x1232 binned
 sensor mode (full field of view), so the viewfinder frames what the photo gets.
 
+The IMU gives the camera a sense of up: the accelerometer is read each frame and
+turned into one of four screen orientations (orient.py). With autorotate on (the
+default) a still is rotated to come out upright however the device is held, even
+in a portrait grip or upside down. The viewfinder itself never rotates (what you
+frame is what fills the screen); only the saved photo does.
+
 Exposure and colour controls (libcamera 0.8 on the device; ranges measured on it
 with picam.camera_controls in that mode):
   ExposureTime        39 us .. 5.88 s   -> shutter: auto or 1/4000 .. 4 s, 5.9 s
@@ -56,6 +62,7 @@ _HERE = os.path.dirname(os.path.abspath(__file__))
 if _HERE not in sys.path:
     sys.path.insert(0, _HERE)
 import camfx  # noqa: E402
+import orient  # noqa: E402
 
 try:
     import cp0
@@ -352,7 +359,8 @@ def load_config(path=None):
         look = "color"
     settings = d.get("settings")
     return {"settings": clean(settings if isinstance(settings, dict) else None), "look": look, "strange": strange,
-            "look_opts": look_opts, "grid": bool(d.get("grid", True)), "sound": bool(d.get("sound", True))}
+            "look_opts": look_opts, "grid": bool(d.get("grid", True)), "sound": bool(d.get("sound", True)),
+            "autorotate": bool(d.get("autorotate", True))}
 
 
 def save_config(cfg, path=None):
@@ -363,7 +371,8 @@ def save_config(cfg, path=None):
     with open(tmp, "w") as f:
         json.dump({"settings": clean(cfg.get("settings")), "look": cfg.get("look", "color"),
                    "strange": bool(cfg.get("strange")), "look_opts": clean_look_opts(cfg.get("look_opts")),
-                   "grid": bool(cfg.get("grid", True)), "sound": bool(cfg.get("sound", True))}, f, indent=1)
+                   "grid": bool(cfg.get("grid", True)), "sound": bool(cfg.get("sound", True)),
+                   "autorotate": bool(cfg.get("autorotate", True))}, f, indent=1)
     os.replace(tmp, path)
 
 
@@ -490,6 +499,7 @@ class Camera:
         self.preview_size = tuple(preview_size)
         self.look = look if look in ALL_LOOKS else "color"
         self.look_opts = {}                 # {look: opts dict}; set from config, see opts_for()
+        self.autorotate = True              # rotate stills upright from the IMU (see orient.py)
         self.settings = clean(settings)
         self.strange = False                # the strange looks join `l` once found
         self.meta = {}                      # last viewfinder metadata (what AE/AWB chose)
@@ -512,10 +522,17 @@ class Camera:
         self._changed = time.time()
         self._imu = None
         self._imu_val = (0.0, None)
+        self._orient = orient.Tracker()     # live screen orientation from the IMU
 
     @property
     def real(self):
         return self._picam is not None
+
+    @property
+    def orientation(self):
+        """The current screen orientation (0/90/180/270, device clockwise from
+        native landscape), tracked from the IMU. 0 without one."""
+        return self._orient.orientation
 
     def mode(self):
         return "real" if self.real else "sample"
@@ -741,13 +758,23 @@ class Camera:
                 self._imu.start()
             r = self._imu.read()
             if r:
-                val = {"ax": r["accel"]["x"], "ay": r["accel"]["y"], "pitch": r.get("pitch"),
-                       "roll": r.get("roll"), "heading": r.get("heading")}
+                val = {"ax": r["accel"]["x"], "ay": r["accel"]["y"], "az": r["accel"]["z"],
+                       "pitch": r.get("pitch"), "roll": r.get("roll"), "heading": r.get("heading")}
         except Exception:  # noqa: BLE001
             self._imu = False if self._imu is None else self._imu
             val = None
         self._imu_val = (now, val)
         return val
+
+    def track_orientation(self):
+        """Fold the latest IMU reading into the orientation tracker and return
+        the current orientation (0/90/180/270). Cheap: it reuses _sensor()'s
+        throttled read, so the viewfinder can call it every frame. 0 (native)
+        without an IMU, or while the device lies flat."""
+        v = self._sensor()
+        if v and v.get("az") is not None:
+            self._orient.update(v["ax"], v["ay"], v["az"])
+        return self._orient.orientation
 
     # ---- frames
     def _grab(self, size):
@@ -790,6 +817,7 @@ class Camera:
             raw = self._grab(self.preview_size)
         finally:
             self._io.release()
+        self.track_orientation()                # keep the IMU orientation current
         look = look or self.look
         self._last = self.fx.apply(raw, look, opts=self.opts_for(look))
         return self._last
@@ -864,6 +892,9 @@ class Camera:
         """Capture a still, apply the look, save as JPEG. Returns the saved path.
         Raises when a real capture fails (no sample image is ever saved then)."""
         look = look or self.look
+        # which way is up, read fresh at the shutter (the GUI keeps it current via
+        # preview(); a bare snap() -- cp0-camera snap -- has no preview loop)
+        ori = self.track_orientation() if self.autorotate else 0
         self.snapping = (time.time(), self.snap_seconds())
         try:
             with self._io:
@@ -873,6 +904,7 @@ class Camera:
                 out = self.fx.apply(raw, look, still=True, opts=opts)   # uses the viewfinder's history
             else:
                 out = apply_look(raw, look, opts)
+            out = orient.rotate_upright(out, ori)          # upright however the device was held
             path = path or next_path()
             parent = os.path.dirname(path)
             if parent:
